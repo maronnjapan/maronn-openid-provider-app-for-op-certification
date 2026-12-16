@@ -1,8 +1,9 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 
-export function migrate(db: DatabaseSync, populated = false) {
+export function migrate(db: DatabaseSync, populated = false, beforeSplit?: () => void) {
   for (const name of readdirSync('migrations').sort()) {
+    if (name === '0005_par_and_dynamic_clients.sql') beforeSplit?.();
     db.exec(readFileSync('migrations/' + name, 'utf8'));
     if (populated && name.startsWith('0001')) db.exec(`
       INSERT INTO clients(id, client_type) VALUES ('existing', 'confidential');

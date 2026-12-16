@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { ClientCertificate } from './material.js';
+import { seal, unseal, type DeploymentCredentials, type ClientCertificate } from './credentials.js';
 import { ScriptError } from './log.js';
 
 export interface Zone {
@@ -63,7 +63,8 @@ export async function seedDatabase(api: Api, zone: Zone, uuid: string, sql: stri
 }
 
 /** Store only authenticated ciphertext. Each profile uses its own database. */
-export function backup(api: Api, zone: Zone, uuid: string) {
+export function credentialBackup(api: Api, zone: Zone, { uuid, name }: Database, key: string) {
+  const context = [zone.account.id, zone.id, name].join('/');
   const query = async (sql: string, params: string[] = []) => {
     const rows = await api<Array<{ success: boolean; results: Array<{ payload: string }> }>>(
       '/accounts/' + zone.account.id + '/d1/database/' + uuid + '/query', 'POST', { sql, params },
@@ -73,10 +74,17 @@ export function backup(api: Api, zone: Zone, uuid: string) {
   };
   return {
     async load() {
-      return (await query('SELECT payload FROM certification_state WHERE id = 1'))[0]?.payload;
+      const ciphertext = (await query('SELECT payload FROM certification_state WHERE id = 1'))[0]?.payload;
+      if (ciphertext === undefined) return undefined;
+      try {
+        return unseal(ciphertext, key, context);
+      } catch {
+        throw new ScriptError(name + ' の保存済み設定を復号できません。初回と同じ OP_STATE_KEY またはトークンが必要です。');
+      }
     },
-    async save(value: string) {
-      await query('INSERT INTO certification_state (id, payload) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET payload=excluded.payload', [value]);
+    async save(credentials: DeploymentCredentials) {
+      const ciphertext = seal(credentials, key, context);
+      await query('INSERT INTO certification_state (id, payload) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET payload=excluded.payload', [ciphertext]);
     },
   };
 }

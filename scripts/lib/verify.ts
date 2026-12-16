@@ -1,7 +1,7 @@
 import { request } from 'node:https';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ClientCertificate, Material } from './material.js';
+import type { ClientCertificate, DeploymentCredentials } from './credentials.js';
 import type { Target } from './plans.js';
 import { ScriptError } from './log.js';
 
@@ -38,13 +38,13 @@ async function json(res: Response, operation: string) {
 }
 
 /** Verify a deployment, including key rotation and the actual TLS client identity on each alias. */
-export async function probe(target: Target, material: Material, send: Send = sendRequest) {
+export async function probe(target: Target, credentials: DeploymentCredentials, send: Send = sendRequest) {
   const { issuer, mtls, profile } = target;
   const doc = await json(await send(new Request(issuer + '/.well-known/openid-configuration')), 'Discovery');
   if (doc.issuer !== issuer || doc.jwks_uri !== issuer + '/.well-known/jwks.json') throw new Error('Invalid issuer or JWKS URI');
   const jwks = await json(await send(new Request(doc.jwks_uri, { cache: 'no-store' })), 'JWKS');
   const keys = jwks.keys;
-  if (!Array.isArray(keys) || !material.signing.every(key => keys.some(pub => pub.kid === key.kid && pub.alg === key.alg))) {
+  if (!Array.isArray(keys) || !credentials.signing.every(key => keys.some(pub => pub.kid === key.kid && pub.alg === key.alg))) {
     throw new Error('Expected signing keys are missing');
   }
   if (!mtls) return;
@@ -54,8 +54,8 @@ export async function probe(target: Target, material: Material, send: Send = sen
   }
   // RFC 7662 returns active=false for an unknown token only after authenticating the client.
   const id = profile + '-mtls-mtls-client';
-  const cert = material.certificates[id];
-  const other = material.certificates[id + '2'];
+  const cert = credentials.certificates[id];
+  const other = credentials.certificates[id + '2'];
   if (!cert || !other) throw new Error('Missing mTLS client certificate');
   const introspect = () => new Request(mtls + '/introspect', {
     method: 'POST', body: new URLSearchParams({ client_id: id, token: randomUUID() }),
@@ -67,7 +67,7 @@ export async function probe(target: Target, material: Material, send: Send = sen
   if (profile !== 'sp') return;
 
   const client_id = 'cc-mtls-mtls-client';
-  const client = material.certificates[client_id];
+  const client = credentials.certificates[client_id];
   if (!client) throw new Error('Missing client credentials certificate');
   const token = await json(await send(new Request(mtls + '/token', {
     method: 'POST', body: new URLSearchParams({ grant_type: 'client_credentials', client_id, scope: 'accounts' }),
@@ -80,10 +80,10 @@ export async function probe(target: Target, material: Material, send: Send = sen
 }
 
 /** Give DNS, custom domains, Worker code and certificate settings time to propagate. */
-export async function verify(target: Target, material: Material) {
+export async function verify(target: Target, credentials: DeploymentCredentials) {
   for (let i = 0; i < 48; i++) {
     try {
-      await probe(target, material);
+      await probe(target, credentials);
       return;
     } catch (error) {
       if (i === 47) throw new ScriptError(target.issuer + ' の動作確認に失敗しました。' + String(error));

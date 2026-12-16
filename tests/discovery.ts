@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createMaterial } from '../scripts/lib/material.js';
+import { createDeploymentCredentials } from '../scripts/lib/credentials.js';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { database, migrate } from './database.js';
@@ -11,7 +11,7 @@ const profile = process.argv[2] as Profile;
 const { default: op } = await import('../generated/' + profile + '/worker.js');
 const issuer = 'https://op.example.org';
 const mtls = 'https://mtls.example.org';
-const state = createMaterial(profile !== 'logout');
+const state = createDeploymentCredentials(profile !== 'logout');
 const db = new DatabaseSync(':memory:');
 migrate(db);
 const target: Target = { issuer, profile, suite: 'https://suite.example.org', ...(profile === 'logout' ? {} : { mtls }) };

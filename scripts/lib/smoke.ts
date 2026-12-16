@@ -5,12 +5,12 @@ import { resolve } from 'node:path';
 import { Miniflare } from 'miniflare';
 import { unstable_splitSqlQuery } from 'wrangler';
 import { planCounts, type DeployTarget } from './deploy.js';
-import type { Material } from './material.js';
+import type { DeploymentCredentials } from './credentials.js';
 import { createPlans, seedSql } from './plans.js';
 import { probe } from './verify.js';
 
 /** Boot the bundle produced by cf deploy --dry-run with a fresh local D1. */
-export async function smokeTest(target: DeployTarget, material: Material, state: string) {
+export async function smokeTest(target: DeployTarget, credentials: DeploymentCredentials, state: string) {
   const output = '.cloudflare/output/v1/workers/default/';
   const worker = JSON.parse(readFileSync(output + 'worker.config.json', 'utf8'));
   const { issuer, mtls, name, profile, uuid } = target;
@@ -39,8 +39,8 @@ export async function smokeTest(target: DeployTarget, material: Material, state:
       },
       env: {
         ...worker.env,
-        SIGNING_KEY: { type: 'text', value: JSON.stringify(material.signing) },
-        ...(mtls ? { DPOP_NONCE_SECRET: { type: 'text', value: material.nonce } } : {}),
+        SIGNING_KEY: { type: 'text', value: JSON.stringify(credentials.signing) },
+        ...(mtls ? { DPOP_NONCE_SECRET: { type: 'text', value: credentials.nonce } } : {}),
       },
     } }],
   });
@@ -48,15 +48,15 @@ export async function smokeTest(target: DeployTarget, material: Material, state:
     const db = await mf.getD1Database('DB');
     const applied = await db.prepare('SELECT name FROM d1_migrations ORDER BY name').all<{ name: string }>();
     assert.deepEqual(applied.results.map(row => row.name), readdirSync('migrations').filter(file => file.endsWith('.sql')).sort());
-    const { clients, plans } = await createPlans(target, material, async id => ({
+    const { clients, plans } = await createPlans(target, credentials, async id => ({
       id, subject: 'CN=' + id, key: '', cert: '', expires: '2099-01-01',
     }));
     assert.equal(plans.length, planCounts[profile]);
-    const statements = unstable_splitSqlQuery(await seedSql(clients, material));
+    const statements = unstable_splitSqlQuery(await seedSql(clients, credentials));
     await db.batch(statements.map(sql => db.prepare(sql)));
 
     // Exercise the same probes as a deployment. Only the edge's TLS result is simulated.
-    await probe(target, material, async (request, cert) => {
+    await probe(target, credentials, async (request, cert) => {
       const response = await mf.dispatchFetch(request.url, {
         method: request.method, headers: Object.fromEntries(request.headers), redirect: 'manual',
         body: request.body ? await request.text() : undefined,

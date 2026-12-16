@@ -50,6 +50,7 @@ pnpm run deploy
 [scripts/cloudflare.ts](scripts/cloudflare.ts) がゾーンを検索し、各 Worker について次の処理を行う。
 
 1. ゾーン ID から決定した名前で D1 を作成または再利用し、`cf d1 migrations apply` で未適用のマイグレーションを実行する。
+   [0005](migrations/0005_par_and_dynamic_clients.sql) で PAR の要求を `pushed_authorization_requests` に、動的登録を `dynamically_registered_clients` に移す。旧テーブルにこの 2 種類以外の行があるときは、旧テーブルを削除する前に移行を止める。
 2. 鍵や試験アカウントを作成または復元する。mTLS を使うクライアントは鍵と CSR を生成し、Cloudflare の API で署名してもらう。残存期間が 7 日を切った証明書はデプロイ時に更新する。
 3. CLI の `registerClient` / `registerUser` で初期データを作り、D1 API のリクエスト本文に入れて登録する。SQL や鍵をコマンド引数に載せない。署名鍵と FAPI 用の DPoP nonce 秘密値は Worker Secrets に設定する。
 4. [cloudflare.config.ts](cloudflare.config.ts) で `cf deploy --mode <worker>` の生成物とバインディングを選び、`maronn-<worker>-<ゾーン ID のハッシュ先頭 8 桁>.<ゾーン名>` に公開する。FAPI の 4 Worker は `mtls-` を先頭に付けた別名も作り、管理 CA に関連付ける。既存の別ホストの関連付けは維持する。workers.dev とプレビュー URL は無効にする。
@@ -63,7 +64,7 @@ pnpm run deploy
 
 ### 鍵と試験データ
 
-新しい CI ランナーでも鍵やクライアントを再利用できるように、各 D1 の `certification_state` に復元用データを暗号化して保存する。HKDF-SHA-256 と AES-256-GCM を使い、アカウント、ゾーン、Worker ごとに鍵を分ける。既定の鍵素材は API トークン。トークンは Worker へ渡さない。**トークンを更新するときは、以前の鍵素材を保持すること。** 初回がトークンのみなら、新しいトークンとともに初回のトークン文字列を `OP_STATE_KEY` に設定すると復元できる。鍵素材を失うと復元できない。別の CI やローカルから同じゾーンへ同時にデプロイしない。
+新しい CI ランナーでも鍵やクライアントを再利用できるように、各 D1 の `certification_state` に [デプロイ用の認証情報](scripts/lib/credentials.ts) を 1 件だけ保存する。[credentialBackup](scripts/lib/cloudflare.ts) が保存時に暗号化し、読み出すときに復号する。HKDF-SHA-256 と AES-256-GCM を使い、アカウント、ゾーン、Worker ごとに鍵を分ける。既定の鍵素材は API トークン。トークンは Worker へ渡さない。**トークンを更新するときは、以前の鍵素材を保持すること。** 初回がトークンのみなら、新しいトークンとともに初回のトークン文字列を `OP_STATE_KEY` に設定すると復元できる。鍵素材を失うと復元できない。別の CI やローカルから同じゾーンへ同時にデプロイしない。
 
 ## Conformance Suite で使う
 

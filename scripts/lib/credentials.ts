@@ -3,7 +3,7 @@ import type { Jwk } from '@maronn-openid-connect/core';
 
 export type SigningJwk = import('node:crypto').webcrypto.JsonWebKey & { kid: string; alg: string; use: 'sig' };
 export type ClientCertificate = { id: string; cert: string; key: string; subject: string; expires: string };
-export interface Material {
+export interface DeploymentCredentials {
   suite?: string;
   signing: SigningJwk[];
   nonce: string;
@@ -29,7 +29,7 @@ export function publicKey(key: SigningJwk): Jwk {
   return { ...pub, alg: key.alg, kid: key.kid, use: key.use } as Jwk;
 }
 
-export function createMaterial(fapi: boolean): Material {
+export function createDeploymentCredentials(fapi: boolean): DeploymentCredentials {
   return {
     signing: fapi ? [signingKey('ES256'), signingKey('RS256')] : [signingKey('RS256')],
     nonce: secret(),
@@ -40,7 +40,7 @@ export function createMaterial(fapi: boolean): Material {
 
 // CI runners have no shared disk. The API token stays on the runner, never in Worker bindings.
 // Bind the encrypted backup to this account, zone and Worker and use a new salt and IV per write.
-export function seal(state: Material, key: string, context: string): string {
+export function seal(state: DeploymentCredentials, key: string, context: string): string {
   const salt = randomBytes(32);
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', Buffer.from(hkdfSync('sha256', key, salt, context, 32)), iv);
@@ -48,7 +48,7 @@ export function seal(state: Material, key: string, context: string): string {
   return Buffer.concat([salt, iv, cipher.getAuthTag(), data]).toString('base64');
 }
 
-export function unseal(value: string, key: string, context: string): Material {
+export function unseal(value: string, key: string, context: string): DeploymentCredentials {
   const data = Buffer.from(value, 'base64');
   const derived = hkdfSync('sha256', key, data.subarray(0, 32), context, 32);
   const decipher = createDecipheriv('aes-256-gcm', Buffer.from(derived), data.subarray(32, 44));

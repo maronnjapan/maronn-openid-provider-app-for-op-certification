@@ -2,9 +2,9 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { verify } from './lib/verify.js';
-import { backup, cloudflare, database, enableMtls, issueCertificate, secureHost, selectZone, seedDatabase } from './lib/cloudflare.js';
+import { cloudflare, credentialBackup, database, enableMtls, issueCertificate, secureHost, selectZone, seedDatabase } from './lib/cloudflare.js';
 import { withSecretsFile } from './lib/keys.js';
-import { createMaterial, seal, signingKey, unseal } from './lib/material.js';
+import { createDeploymentCredentials, signingKey } from './lib/credentials.js';
 import { createPlans, seedSql, type Plan } from './lib/plans.js';
 import { planCounts, providerTargets, runProviders, type DeployTarget, type Operation } from './lib/deploy.js';
 import { isFapi, type Profile } from './lib/profiles.js';
@@ -71,7 +71,7 @@ async function main() {
     if (!readOnly) writeFileSync('.deploy/targets/' + profile + '.json', JSON.stringify(config));
     const migrate = (...extra: string[]) => run('d1', 'migrations', 'apply', uuid, '--dir', 'migrations', ...extra);
     if (dry) {
-      const temporary = createMaterial(fapi);
+      const temporary = createDeploymentCredentials(fapi);
       await withSecretsFile({
         SIGNING_KEY: JSON.stringify(temporary.signing),
         ...(fapi ? { DPOP_NONCE_SECRET: temporary.nonce } : {}),
@@ -87,47 +87,40 @@ async function main() {
       return;
     }
     if (!readOnly) migrate();
-    const store = backup(api, zone, uuid);
-    const context = [zone.account.id, zone.id, name].join('/');
-    const previous = await store.load();
+    const backup = credentialBackup(api, zone, config, key);
+    const previous = await backup.load();
     if (!previous && (readOnly || rotate)) throw new ScriptError('初回のデプロイが必要です。');
-    let material;
-    try {
-      material = previous ? unseal(previous, key, context) : createMaterial(fapi);
-    } catch {
-      throw new ScriptError(name + ' の保存済み設定を復号できません。初回と同じ OP_STATE_KEY またはトークンが必要です。');
-    }
+    const credentials = previous ?? createDeploymentCredentials(fapi);
     if (readOnly || rotate) {
-      if (material.suite) target.suite = material.suite;
+      if (credentials.suite) target.suite = credentials.suite;
     } else {
-      material.suite = suite;
+      credentials.suite = suite;
     }
-    if (rotate) material.signing = [signingKey('RS256'), material.signing[0]];
-    const persist = () => store.save(seal(material, key, context));
-    const { clients, plans } = await createPlans(target, material, async id => {
+    if (rotate) credentials.signing = [signingKey('RS256'), credentials.signing[0]];
+    const { clients, plans } = await createPlans(target, credentials, async id => {
       if (readOnly) throw new ScriptError('証明書の発行または更新が必要です。deploy を実行してください。');
       const certificate = await issueCertificate(api, zone, id);
       // Preserve a newly issued certificate even when a later API request fails.
-      material.certificates[id] = certificate;
-      await persist();
+      credentials.certificates[id] = certificate;
+      await backup.save(credentials);
       return certificate;
     });
     if (plans.length !== planCounts[profile]) throw new ScriptError('試験プラン数が想定と異なります。');
     if (!readOnly) {
-      await persist();
-      await seedDatabase(api, zone, uuid, await seedSql(clients, material));
+      await backup.save(credentials);
+      await seedDatabase(api, zone, uuid, await seedSql(clients, credentials));
       await withSecretsFile({
-        SIGNING_KEY: JSON.stringify(material.signing),
-        ...(fapi ? { DPOP_NONCE_SECRET: material.nonce } : {}),
+        SIGNING_KEY: JSON.stringify(credentials.signing),
+        ...(fapi ? { DPOP_NONCE_SECRET: credentials.nonce } : {}),
       }, async file => run('deploy', '--secrets-file', file));
       if (mtls) {
         const alias = new URL(mtls).hostname;
         await enableMtls(api, zone, [alias]);
         for (const host of [new URL(issuer).hostname, alias]) await secureHost(api, zone, host);
       }
-      await verify(target, material);
+      await verify(target, credentials);
     }
-    planFiles(profile, plans, material.passwords);
+    planFiles(profile, plans, credentials.passwords);
     console.log('  ' + plans.length + ' plans in .deploy/plans/' + profile);
   });
 }

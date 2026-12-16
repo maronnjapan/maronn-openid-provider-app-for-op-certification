@@ -1,61 +1,71 @@
+--- a/features/par/store-contract.ts
++++ b/features/par/store-contract.ts
+@@ -10,44 +10,4 @@
+  */
+ export const PAR_REQUEST_URI_PREFIX = 'urn:ietf:params:oauth:request_uri:';
+
+-/**
+- * PAR エンドポイントが受け付けたリクエストの保存レコード。
+- *
+- * `params` は PAR エンドポイントが受領した認可リクエストパラメータをそのまま保持する
+- * （`client_id` は認証済みクライアントの値に正規化済み）。認可エンドポイントは
+- * このパラメータを展開して通常の認可リクエストとして処理する（RFC 9126 §4）。
+- */
+-export interface PushedAuthorizationRecord {
+-  /** `urn:ietf:params:oauth:request_uri:<reference-value>` */
+-  requestUri: string;
+-  /** PAR エンドポイントで認証・解決されたクライアントID（RFC 9126 §2.2 の紐付け MUST） */
+-  clientId: string;
+-  /** 受領した認可リクエストパラメータ */
+-  params: Record<string, string>;
+-  createdAt: Date;
+-  expiresAt: Date;
+-}
+-
+-/**
+- * 利用者が実装するストア契約。
+- *
+- * 既定では参照と同時に消費する。画面の再表示を許可するときは認可完了時に消費する。
+- */
+-export interface PushedAuthorizationRequestStore {
+-  /** 認可の完了まで再表示を許す場合に使う。消費は完了時に一度だけ成功させる。 */
+-  read?(requestUri: string): Promise<PushedAuthorizationRecord | null>;
+-  /** レコードを保存する。同じ requestUri で二度呼ばれることは想定しない。 */
+-  save(record: PushedAuthorizationRecord): Promise<void>;
+-  /**
+-   * 取得と同時に削除する（単回使用。RFC 9126 §7.3 の SHOULD を本実装では必須運用にする）。
+-   * 存在しない場合は null を返す。
+-   *
+-   * requestUri は不透明なキーとして扱うこと。URN 前置詞の一致は呼び出し側で検証済みだが、
+-   * 値そのものは外部入力（認可エンドポイントのクエリ）由来である。永続ストア実装では
+-   * キーをクエリ文字列へ埋め込まず、必ずパラメータ化した問い合わせを使うこと。
+-   *
+-   * 取得と削除は atomic でなければならない。atomic でない実装は同一 request_uri の
+-   * 並行使用（リプレイ）を許してしまう。
+-   */
+-  consume(requestUri: string): Promise<PushedAuthorizationRecord | null>;
+-}
++export type { PushedAuthorizationRecord, PushedAuthorizationRequestStore } from '../../store.js';
 --- a/features/par/feature.ts
 +++ b/features/par/feature.ts
-@@ -3,7 +3,7 @@
- import './dependencies.js';
- import { parConfig } from './config.js';
- import { parApp } from './endpoints/par/pipeline.js';
--import { parStore } from './store.js';
-+import { parStore, persistentParStore } from './store.js';
-
- /**
-  * Pushed Authorization Requests (RFC 9126): POST /par, and the
 @@ -21,5 +21,8 @@
      pushed_authorization_request_endpoint: `${issuer}/par`,
      ...(parConfig.requirePushedAuthorizationRequests ? { require_pushed_authorization_requests: true } : {}),
    }),
 -  context: ({ deps }) => parConfig.allowPendingRequestReuse ? pendingRequestContext(parStore, deps.transactionStore) : { parStore },
 +  context: ({ deps, stores }) => {
-+    const store = stores.featureRecords ? persistentParStore(stores.featureRecords) : parStore;
++    const store = stores.parStore ?? parStore;
 +    return parConfig.allowPendingRequestReuse ? pendingRequestContext(store, deps.transactionStore) : { parStore: store };
 +  },
  });
 --- a/features/par/store.ts
 +++ b/features/par/store.ts
-@@ -1,3 +1,4 @@
-+import type { FeatureRecords } from '../../store.js';
- import type {
-   PushedAuthorizationRecord,
-   PushedAuthorizationRequestStore,
-@@ -71,3 +72,32 @@
- export const parStore: PushedAuthorizationRequestStore =
-   (parStoreRegistry.__oidcPushedAuthorizationRequestStore ??=
-     new InMemoryPushedAuthorizationRequestStore());
-+
-+/** JSON から PAR の日時を復元する。有効期限の判定は resolvePushedRequestUri が行う。 */
-+function decodePushedRequest(payload?: string): PushedAuthorizationRecord | null {
-+  if (payload === undefined) return null;
-+  const record = JSON.parse(payload) as PushedAuthorizationRecord;
-+  return { ...record, createdAt: new Date(record.createdAt), expiresAt: new Date(record.expiresAt) };
-+}
-+
-+/**
-+ * 複数のインスタンスから使える PAR ストアを返す。
-+ *
-+ * 表示中の認可を完了できるよう、保存期間にはトランザクションの 10 分を加える。
-+ * 再表示は期限内に限り、完了時には一つの DELETE RETURNING で消費する。
-+ *
-+ * @spec RFC 9126 §7.3
-+ */
-+export function persistentParStore(records: FeatureRecords): PushedAuthorizationRequestStore {
-+  return {
-+    async save(record) {
-+      await records.insert('par', record.requestUri, JSON.stringify(record), Math.ceil(record.expiresAt.getTime() / 1000) + 600);
-+    },
-+    async read(uri) {
-+      return decodePushedRequest(await records.read('par', uri));
-+    },
-+    async consume(uri) {
-+      return decodePushedRequest(await records.take('par', uri));
-+    },
-+  };
-+}
+@@ -6,7 +6,7 @@
+ /**
+  * in-memory Pushed Authorization Request store (RFC 9126).
+  *
+- * Replace with a persistent store (Redis, KV, database) in production. The
++ * Set ProviderStores.parStore to share requests across instances. The
+  * store must implement save and atomic consume. When allowing revisits,
+  * also implement read and keep pending records for the transaction lifetime:
+  *

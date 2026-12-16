@@ -1,13 +1,6 @@
 --- a/features/dynamic-client-registration/feature.ts
 +++ b/features/dynamic-client-registration/feature.ts
-@@ -4,13 +4,14 @@
- import { registerApp } from './endpoints/register/pipeline.js';
- import {
-   dynamicClientStore,
-+  persistentClientStore,
-   withDynamicallyRegisteredClientKeys,
-   withDynamicallyRegisteredClients,
- } from './store.js';
+@@ -10,7 +10,7 @@
 
  /**
   * OAuth 2.0 Dynamic Client Registration (RFC 7591): POST
@@ -16,7 +9,7 @@
   * (store.ts) and resolved after the configured clients, so a static
   * registration always wins; the public keys a registration carried (jwks)
   * are handed out by the ClientKeyResolver the same way. Registration
-@@ -23,12 +24,14 @@
+@@ -23,12 +23,14 @@
    routes: [{ path: '/register', app: registerApp, methods: ['POST'], cors: 'protected' }],
    // OIDC Discovery 1.0 §3: registration_endpoint.
    discovery: (issuer) => ({ registration_endpoint: `${issuer}/register` }),
@@ -29,7 +22,7 @@
 -    clientKeyResolver: withDynamicallyRegisteredClientKeys(deps.clientKeyResolver),
 -  }),
 +  context: ({ deps, options, stores }) => {
-+    const store = stores.featureRecords ? persistentClientStore(stores.featureRecords) : dynamicClientStore;
++    const store = stores.dynamicClientStore ?? dynamicClientStore;
 +    return {
 +      dynamicClientStore: store,
 +      dynamicClientRegistrationConfig: extendDynamicClientRegistrationConfig(dynamicClientRegistrationConfig, options.dynamicClientRegistration),
@@ -41,13 +34,56 @@
  });
 --- a/features/dynamic-client-registration/store.ts
 +++ b/features/dynamic-client-registration/store.ts
-@@ -1,4 +1,5 @@
+@@ -1,44 +1,15 @@
  import type { ClientKeyResolver, ClientKeysByPurpose, ClientResolver, JwkSet, TokenClientResolver } from '@maronn-openid-connect/core';
-+import type { FeatureRecords } from '../../store.js';
++import type { DynamicallyRegisteredClientStore } from '../../store.js';
  import type { DynamicallyRegisteredClient } from './registered-client.js';
  import type { ClientRegistration, RegisteredClient } from '../../config.js';
 
-@@ -147,7 +148,7 @@
+-/**
+- * store contract for dynamically registered clients (RFC 7591).
+- *
+- * - get(clientId): return the registration, or undefined when unknown.
+- * - save(registration): persist it under registration.clientId. The record is
+- *   a ClientRegistration as registerClient() of db/ takes it: the client and
+- *   its public keys by purpose (keys), the client_secret as its hash.
+- * - count(): how many dynamic registrations exist, for the
+- *   maxRegisteredClients inventory cap (RFC 7591 §5 DoS consideration).
+- * - delete(clientId): remove one registration — the register endpoint
+- *   withdraws its own save when concurrent requests overshot the cap.
+- */
+-export interface DynamicallyRegisteredClientStore {
+-  get(clientId: string): Promise<ClientRegistration | undefined>;
+-  /**
+-   * 新しい登録をストアに保存する。
+-   *
+-   * 登録には、クライアント、用途ごとの公開鍵、`client_secret` のハッシュが含まれる。
+-   */
+-  save(registration: ClientRegistration): Promise<void>;
+-  /**
+-   * 動的に登録されたクライアントの数を返す。
+-   *
+-   * `maxRegisteredClients` の上限と比べる登録数である。
+-   */
+-  count(): Promise<number>;
+-  delete(clientId: string): Promise<void>;
+-}
++export type { DynamicallyRegisteredClientStore } from '../../store.js';
+
+ /**
+  * in-memory store for dynamically registered clients (RFC 7591).
+  *
+- * Dynamic registrations live only in this process: they survive neither a
+- * restart nor a second instance (the statically registered clients do), so a
+- * long-running deployment needs a persistent implementation of the contract
+- * above. There is no expiry: RFC 7592 (deregistration) is not implemented, so
+- * the inventory cap and a restart are the only ways a registration goes away.
++ * This fallback keeps registrations for the lifetime of this process.
++ * Set ProviderStores.dynamicClientStore to share registrations across instances.
+  */
+ export class InMemoryDynamicallyRegisteredClientStore
+   implements DynamicallyRegisteredClientStore
+@@ -147,7 +118,7 @@
   */
  export function withDynamicallyRegisteredClients<
    Resolver extends ClientResolver | TokenClientResolver,
@@ -56,7 +92,7 @@
    return {
      ...base,
      async findClient(clientId: string): Promise<RegisteredClient | null> {
-@@ -155,7 +156,7 @@
+@@ -155,7 +126,7 @@
        if (registered) {
          return registered;
        }
@@ -65,7 +101,7 @@
        if (!registration) {
          return null;
        }
-@@ -178,7 +179,7 @@
+@@ -178,7 +149,7 @@
   * そのリゾルバは、この機能が広げた `clientResolver` でクライアントを探すので、動的に登録したものも同じ扱いになる。
   *
   */
@@ -74,7 +110,7 @@
    return {
      ...base,
      async findClientKeys(clientId, purpose, hint): Promise<JwkSet> {
-@@ -186,8 +187,32 @@
+@@ -186,7 +157,7 @@
        if (registered.keys.length > 0) {
          return registered;
        }
@@ -83,28 +119,3 @@
        return { keys: [...(registration?.keys?.[purpose]?.keys ?? [])] };
      },
    };
- }
-+
-+/**
-+ * 動的登録の読み書きと件数の取得を同じ永続ストアで行う。
-+ *
-+ * 公開鍵を用途ごとに保存し、静的クライアントと同じくシークレットはハッシュだけを残す。
-+ *
-+ * @spec RFC 7591 §3.2
-+ */
-+export function persistentClientStore(records: FeatureRecords): DynamicallyRegisteredClientStore {
-+  return {
-+    async save(registration) {
-+      if (registration.clientSecret !== undefined) throw new Error('Store only hashed client secrets');
-+      await records.insert('dcr', registration.clientId, JSON.stringify(registration));
-+    },
-+    async get(id) {
-+      const payload = await records.read('dcr', id);
-+      return payload === undefined ? undefined : JSON.parse(payload) as ClientRegistration;
-+    },
-+    count: () => records.count('dcr'),
-+    async delete(id) {
-+      await records.take('dcr', id);
-+    },
-+  };
-+}

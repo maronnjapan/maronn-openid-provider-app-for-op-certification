@@ -1,12 +1,14 @@
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { migrate } from './database.js';
 import assert from 'node:assert/strict';
-import { createMaterial, seal, unseal } from '../scripts/lib/material.js';
+import { createDeploymentCredentials, seal, unseal } from '../scripts/lib/credentials.js';
 import { createPlans } from '../scripts/lib/plans.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { providerTargets, runProviders, planCounts } from '../scripts/lib/deploy.js';
-import { database, enableMtls, secureHost, selectZone, seedDatabase, type Api } from '../scripts/lib/cloudflare.js';
+import { credentialBackup, database, enableMtls, secureHost, selectZone, seedDatabase, type Api } from '../scripts/lib/cloudflare.js';
 
 const zone = { id: 'zone', name: 'example.org', account: { id: 'account' } };
 
@@ -52,8 +54,31 @@ test('TLS restrictions apply only to the certification hostname and fail closed 
   }) as Api, zone, 'op.example.org'), /Advanced Certificate Manager/);
 });
 
+test('credential backup reads existing ciphertext, encrypts updates and rejects the wrong worker', async () => {
+  const db = new DatabaseSync(':memory:');
+  migrate(db);
+  const worker = { uuid: 'db', name: 'oidc' };
+  const api = (async (path: string, method: string, body: { sql: string; params: string[] }) => {
+    assert.equal(path, '/accounts/account/d1/database/db/query');
+    assert.equal(method, 'POST');
+    return [{ success: true, results: db.prepare(body.sql).all(...body.params) }];
+  }) as Api;
+  const backup = credentialBackup(api, zone, worker, 'key');
+  assert.equal(await backup.load(), undefined);
+  const prior = createDeploymentCredentials(false);
+  db.prepare('INSERT INTO certification_state VALUES (1, ?)').run(seal(prior, 'key', 'account/zone/oidc'));
+  assert.deepEqual(await backup.load(), prior);
+  const updated = createDeploymentCredentials(false);
+  await backup.save(updated);
+  const value = db.prepare('SELECT payload FROM certification_state').get()?.payload;
+  assert.ok(typeof value === 'string' && !value.includes(updated.nonce));
+  assert.deepEqual(unseal(value, 'key', 'account/zone/oidc'), updated);
+  await assert.rejects(credentialBackup(api, zone, { ...worker, name: 'logout' }, 'key').load(), /復号/);
+  db.close();
+});
+
 test('encrypted deployment state is reusable only with the same key and context', async () => {
-  const state = createMaterial(true);
+  const state = createDeploymentCredentials(true);
   const target = { profile: 'sp' as const, issuer: 'https://op.example.org', mtls: 'https://mtls.example.org', suite: 'https://suite.example.org' };
   const initial = await createPlans(target, state, async id => ({ id, subject: 'CN=' + id, cert: 'cert', key: 'key', expires: '2099-01-01' }));
   const data = seal(state, 'token', 'zone/worker');

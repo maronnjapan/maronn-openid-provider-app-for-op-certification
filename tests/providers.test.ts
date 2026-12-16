@@ -6,9 +6,9 @@ import test from 'node:test';
 import { probe, type Send } from '../scripts/lib/verify.js';
 import type { Env } from '../src/env.js';
 import { createPlans, seedSql, responseTypes, type Target } from '../scripts/lib/plans.js';
-import { createMaterial, signingKey, type Material } from '../scripts/lib/material.js';
+import { createDeploymentCredentials, signingKey, type DeploymentCredentials } from '../scripts/lib/credentials.js';
+import { SCHEMA_SQL } from '../generated/sp/db/schema.js';
 import { createProviderStores } from '../generated/sp/db/stores.js';
-import { persistentParStore } from '../generated/sp/features/par/store.js';
 import { createDatabase } from '../src/database.js';
 import type { Context } from 'hono';
 import type { Profile } from '../scripts/lib/profiles.js';
@@ -20,7 +20,7 @@ const fakeCertificate = async (id: string) => ({
   id, subject: 'CN=' + id, cert: 'fixture-cert', key: 'fixture-key', expires: '2099-01-01',
 });
 
-function bindings(db: DatabaseSync, state: Material): Env {
+function bindings(db: DatabaseSync, state: DeploymentCredentials): Env {
   return { DB: database(db), ISSUER: issuer, MTLS_ORIGIN: mtls, SIGNING_KEY: JSON.stringify(state.signing), DPOP_NONCE_SECRET: state.nonce };
 }
 
@@ -34,11 +34,61 @@ test('the migration keeps existing client credentials and foreign keys', () => {
   db.close();
 });
 
+test('D1 and the generated OP agree on the PAR and dynamic registration schema', () => {
+  const migrated = new DatabaseSync(':memory:');
+  const generated = new DatabaseSync(':memory:');
+  migrate(migrated);
+  generated.exec(SCHEMA_SQL);
+  for (const table of ['pushed_authorization_requests', 'dynamically_registered_clients']) {
+    const columns = 'SELECT * FROM pragma_table_info(?) ORDER BY cid';
+    const expected = generated.prepare(columns).all(table);
+    assert.ok(expected.length > 0);
+    assert.deepEqual(migrated.prepare(columns).all(table), expected);
+    const indexes = 'SELECT * FROM pragma_index_list(?) ORDER BY name';
+    assert.deepEqual(migrated.prepare(indexes).all(table), generated.prepare(indexes).all(table));
+  }
+  migrated.close();
+  generated.close();
+});
+
+test('migration preserves a pending PAR and a dynamic registration with the same legacy key', async () => {
+  const db = new DatabaseSync(':memory:');
+  const requestUri = 'urn:ietf:params:oauth:request_uri:old';
+  const request = { requestUri, clientId: 'rp', params: { scope: 'openid', state: '日本語' },
+    createdAt: new Date('2026-01-02T12:34:56.123Z'), expiresAt: new Date('2026-01-02T12:35:56.789Z') };
+  const registration = { clientId: requestUri, clientType: 'confidential', clientSecretHash: 'old-hash',
+    keys: { private_key_jwt: { keys: [{ kty: 'RSA', kid: 'original' }] } } };
+  const purgeAfter = Math.ceil(request.expiresAt.getTime() / 1000) + 600;
+  migrate(db, false, () => {
+    const insert = db.prepare('INSERT INTO feature_records VALUES (?, ?, ?, ?)');
+    insert.run('par', requestUri, JSON.stringify(request), purgeAfter);
+    insert.run('dcr', requestUri, JSON.stringify(registration), null);
+  });
+  const stores = createProviderStores(createDatabase({ env: { DB: database(db) } } as Context));
+  assert.equal(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'feature_records'").get(), undefined);
+  assert.equal(db.prepare('SELECT purge_after FROM pushed_authorization_requests').get()?.purge_after, purgeAfter);
+  assert.deepEqual(await stores.parStore!.read!(requestUri), request);
+  assert.deepEqual(await stores.parStore!.consume(requestUri), request);
+  assert.equal(await stores.parStore!.consume(requestUri), null);
+  assert.equal(await stores.dynamicClientStore!.count(), 1);
+  assert.deepEqual(await stores.dynamicClientStore!.get(requestUri), registration);
+  db.close();
+});
+
+test('migration refuses to discard unknown records', () => {
+  const db = new DatabaseSync(':memory:');
+  assert.throws(() => migrate(db, false, () => {
+    db.exec("INSERT INTO feature_records VALUES ('other', 'id', '{}', NULL)");
+  }), /unsupported_rows/);
+  assert.equal(db.prepare('SELECT feature FROM feature_records').get()?.feature, 'other');
+  db.close();
+});
+
 test('all six OIDC response types, registration across isolates, and overlapping rotation keys', async () => {
   const { default: op } = await import('../generated/oidc/worker.js');
   const db = new DatabaseSync(':memory:');
   migrate(db);
-  const state = createMaterial(false);
+  const state = createDeploymentCredentials(false);
   state.signing.unshift(signingKey('RS256'));
   const { plans, clients } = await createPlans({ issuer, suite, profile: 'oidc' }, state, fakeCertificate);
   assert.equal(plans.length, 13);
@@ -63,8 +113,8 @@ test('all six OIDC response types, registration across isolates, and overlapping
     body: JSON.stringify({ redirect_uris: [redirect_uri], token_endpoint_auth_method: 'client_secret_basic' }) });
   assert.equal(registered.status, 201);
   const { client_id, client_secret } = await registered.json() as Record<string, string>;
-  const row = db.prepare("SELECT payload FROM feature_records WHERE feature='dcr'").get();
-  assert.ok(row && client_secret && !String(row.payload).includes(client_secret));
+  const row = db.prepare('SELECT registration FROM dynamically_registered_clients WHERE client_id = ?').get(client_id);
+  assert.ok(row && client_secret && !String(row.registration).includes(client_secret));
   const login = await request('/authorize?' + new URLSearchParams({ client_id, redirect_uri, scope: 'openid', response_type: 'code' }));
   assert.equal(login.status, 302);
   assert.equal(login.headers.get('referrer-policy'), 'no-referrer');
@@ -76,7 +126,7 @@ test('all six OIDC response types, registration across isolates, and overlapping
 test('PAR is readable while pending and consumed once across distinct store instances', async () => {
   const db = new DatabaseSync(':memory:');
   migrate(db);
-  const create = () => persistentParStore(createProviderStores(createDatabase({ env: { DB: database(db) } } as Context)).featureRecords!);
+  const create = () => createProviderStores(createDatabase({ env: { DB: database(db) } } as Context)).parStore!;
   const record = { requestUri: 'urn:ietf:params:oauth:request_uri:test', clientId: 'client',
     params: { scope: 'openid' }, createdAt: new Date(), expiresAt: new Date(Date.now() + 60000) };
   await create().save(record);
@@ -94,14 +144,28 @@ function jwt(header: object, claims: object, key: ReturnType<typeof createPrivat
   return body + '.' + signature.toString('base64url');
 }
 
+test('FAPI plans reject a missing mTLS origin before issuing certificates', async () => {
+  await assert.rejects(createPlans({ issuer, suite, profile: 'sp' }, createDeploymentCredentials(true),
+    async () => assert.fail('unexpected certificate request')), /mTLS origin/);
+});
+
 test('FAPI client credentials, DPoP and verified mTLS bindings, revocation flags and header spoofing', async () => {
   const { default: op } = await import('../generated/sp/worker.js');
   const db = new DatabaseSync(':memory:');
   migrate(db);
-  const state = createMaterial(true);
+  const state = createDeploymentCredentials(true);
   const target: Target = { issuer, mtls, suite, profile: 'sp' };
   const { plans, clients } = await createPlans(target, state, fakeCertificate);
   assert.equal(plans.length, 12);
+  for (const { config, variant } of plans) {
+    const origin = variant.sender_constrain === 'mtls' ? mtls : issuer;
+    assert.equal(config.resource?.resourceUrl, origin + '/accounts');
+    assert.ok(config.client && 'jwks' in config.client);
+    assert.ok(config.client2 && 'jwks' in config.client2);
+    const needsCert = variant.client_auth_type === 'mtls' || variant.sender_constrain === 'mtls';
+    assert.equal(!!config.mtls, needsCert);
+    assert.equal(!!config.mtls2, needsCert);
+  }
   assert.equal(plans.filter(p => p.variant.fapi_profile === 'fapi_client_credentials_grant').length, 4);
   db.exec(await seedSql(clients, state));
   const send = (req: Request) => op.fetch(req, bindings(db, state));

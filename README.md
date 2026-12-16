@@ -135,7 +135,7 @@ pnpm run deploy
 | `CLOUDFLARE_API_TOKEN が必要です。` | Actions の **Secrets** に正しい名前で登録したか確認する。ローカルでは `export` したシェルで実行する。 |
 | HTTP 401、403 | トークンの有効期限、貼り付け形式、IP 制限、エラーに表示された API の対象と権限を確認する。 |
 | 有効なゾーンを一つだけ選べない | ゾーンが Active か、Zone → Zone → Read があるか、`CLOUDFLARE_ZONE` が正しいかを確認する。 |
-| TLS 設定に失敗する | SSL and Certificates の Edit、Zone Settings の Read、[ホスト別設定とゾーンの判定条件](#公開前に-cloudflare-で確認すること)を確認する。TLS 設定は Worker 公開後に行うため、失敗しても公開は取り消されない。原因を解消して再実行する。 |
+| FAPI の TLS 設定に失敗する | [ホスト別設定とゾーンの判定条件](#公開前に-cloudflare-で確認すること)と [HTTP 401 (1450) の確認手順](#ホスト別の-tls-設定で-http-401-1450-が出た場合)を確認する。TLS 設定は Worker 公開後に行うため、失敗しても公開は取り消されない。 |
 | mTLS の動作確認に失敗する | [サーバー証明書と mTLS の対象](#公開後にサーバー証明書と-mtls-を確認する)を確認する。DNS や証明書の反映待ちなら、反映後に再度 `deploy` する。 |
 | 保存済み設定を復号できない | 初回の `OP_STATE_KEY`、または初回に使ったトークンの文字列を `OP_STATE_KEY` に指定する。 |
 
@@ -170,6 +170,42 @@ ECDHE-RSA-AES256-GCM-SHA384
 ```
 
 [Cipher suites → Configure → Custom](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/cipher-suites/customize-cipher-suites/dashboard/) はゾーン全体の設定。ホスト別の設定は API 経由で適用されるため、この画面で 4 種類を選び直す必要はない。TLS 1.3 の暗号スイートは Cloudflare が管理する。
+
+### ホスト別の TLS 設定で HTTP 401 (1450) が出た場合
+
+`PUT /zones/…/hostnames/settings/min_tls_version/… HTTP 401 (1450)` は、Cloudflare が対象ホストの最低 TLS バージョンの変更を拒否したときのログ。さらに「Advanced Certificate Manager と SSL 権限が必要です」と表示された場合、既存のゾーン設定も表の条件を満たしていない。`oidc` と `logout` が成功して FAPI 4 件だけがこのエラーで止まる場合は、次の順で確認する。
+
+1. **対象ゾーンの ACM** を[契約画面](https://dash.cloudflare.com/?to=/:account/:zone/ssl-tls/acm/)で確認する。ACM の契約はゾーン単位。サーバー証明書の発行やクライアント証明書の登録が成功しても、ホスト別の TLS 設定が使えるとは限らない。
+2. **API Tokens → 対象トークン → Edit** で、対象ゾーンに **SSL and Certificates → Edit** と **Zone Settings → Read** があるか確認する。`401` だけではトークンの失効とは判断できない。再発行する場合は先に[暗号化に使った値を確保する](#鍵と試験データ)。
+3. **ゾーンの既存設定** を上の表と照合する。画面で暗号スイートの一覧が分からない場合は、次の読み取り専用コマンドで実際にスクリプトが参照する値を取得できる。例えば `{"id":"min_tls_version","value":"1.2"}` と `{"id":"ciphers","value":[]}` の組み合わせでは続行できない。
+
+<details>
+<summary>Bash・curl・jq でゾーンの設定値を確認する（任意）</summary>
+
+`example.com` を対象のゾーン名に置き換える。入力するのはデプロイに使う API トークンの文字列だけ。ゾーン ID は自動取得する。
+
+```bash
+(
+  set +x
+  set -eo pipefail
+  ZONE='example.com'
+  read -r -s -p 'Cloudflare API token > ' token
+  printf '\n'
+  read_cloudflare() {
+    printf 'Authorization: Bearer %s\n' "$token" |
+      curl --fail --silent --show-error --header @- "https://api.cloudflare.com/client/v4/$1"
+  }
+  zone_id=$(read_cloudflare "zones?status=active&name=$ZONE" |
+    jq -er 'if .success and (.result | length) == 1 then .result[0].id else error("Check zone name and Zone Read") end')
+  for setting in min_tls_version ciphers; do
+    read_cloudflare "zones/$zone_id/settings/$setting" | jq -e '.result | {id, value}'
+  done
+)
+```
+
+</details>
+
+設定を確認・修正したら **Actions → Cloudflare certification providers → Run workflow → main → deploy** を実行する。**Summary → deploy (6 Workers)** で全行が `OK` になったことを確認してから、認定試験に進む。
 
 ### 公開後にサーバー証明書と mTLS を確認する
 

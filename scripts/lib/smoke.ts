@@ -10,7 +10,7 @@ import { createPlans, seedSql } from './plans.js';
 import { probe } from './verify.js';
 
 /** Boot the bundle produced by cf deploy --dry-run with a fresh local D1. */
-export async function smokeTest(target: DeployTarget, material: Material) {
+export async function smokeTest(target: DeployTarget, material: Material, state: string) {
   const output = '.cloudflare/output/v1/workers/default/';
   const worker = JSON.parse(readFileSync(output + 'worker.config.json', 'utf8'));
   const { issuer, mtls, name, profile, uuid } = target;
@@ -29,6 +29,8 @@ export async function smokeTest(target: DeployTarget, material: Material) {
   const modulesRoot = resolve(output, 'bundle');
   const mf = new Miniflare({
     cf: false,
+    // Use the database populated by cf d1 migrations apply --local.
+    resourcePersistencePath: resolve(state, 'v3'),
     workers: [{ config: {
       name, compatibilityDate: worker.compatibilityDate,
       manifest: {
@@ -44,15 +46,14 @@ export async function smokeTest(target: DeployTarget, material: Material) {
   });
   try {
     const db = await mf.getD1Database('DB');
-    const execute = (sql: string) => db.batch(unstable_splitSqlQuery(sql).map(s => db.prepare(s)));
-    for (const migration of readdirSync('migrations').filter(file => file.endsWith('.sql')).sort()) {
-      await execute(readFileSync('migrations/' + migration, 'utf8'));
-    }
+    const applied = await db.prepare('SELECT name FROM d1_migrations ORDER BY name').all<{ name: string }>();
+    assert.deepEqual(applied.results.map(row => row.name), readdirSync('migrations').filter(file => file.endsWith('.sql')).sort());
     const { clients, plans } = await createPlans(target, material, async id => ({
       id, subject: 'CN=' + id, key: '', cert: '', expires: '2099-01-01',
     }));
     assert.equal(plans.length, planCounts[profile]);
-    await execute(await seedSql(clients, material));
+    const statements = unstable_splitSqlQuery(await seedSql(clients, material));
+    await db.batch(statements.map(sql => db.prepare(sql)));
 
     // Exercise the same probes as a deployment. Only the edge's TLS result is simulated.
     await probe(target, material, async (request, cert) => {

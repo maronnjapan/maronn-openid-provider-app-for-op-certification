@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { verify } from './lib/verify.js';
 import { backup, cloudflare, database, enableMtls, issueCertificate, secureHost, selectZone, seedDatabase } from './lib/cloudflare.js';
@@ -15,9 +16,13 @@ process.umask(0o077);
 
 function cf(args: string[], account: string, profile: Profile, dry: boolean) {
   const env: NodeJS.ProcessEnv = { ...process.env, CI: 'true', CLOUDFLARE_ACCOUNT_ID: account };
-  if (dry) delete env.CLOUDFLARE_API_TOKEN;
+  if (dry) {
+    delete env.CLOUDFLARE_API_TOKEN;
+    // The D1 dry run only parses flags. Apply migrations against an isolated local database.
+    args = [...args, args[0] === 'd1' ? '--local' : '--dry-run'];
+  }
   const result = spawnSync('node_modules/.bin/cf', [
-    ...args, '--mode', profile, ...(dry ? ['--dry-run'] : []),
+    ...args, '--mode', profile,
   ], { env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
   if (result.status !== 0) {
     // CLI diagnostics can contain bindings. Keep only the command and the error code.
@@ -60,23 +65,28 @@ async function main() {
   await runProviders(operation, targets, async target => {
     const { name, profile, issuer, mtls } = target;
     const fapi = isFapi(profile);
-    const uuid = dry ? '00000000-0000-0000-0000-000000000000' : await database(api, zone, name, readOnly || rotate);
+    const uuid = dry ? randomUUID() : await database(api, zone, name, readOnly || rotate);
     const run = (...args: string[]) => cf(args, zone.account.id, profile, dry);
     const config: DeployTarget = { ...target, uuid };
-    if (!readOnly) {
-      writeFileSync('.deploy/targets/' + profile + '.json', JSON.stringify(config));
-      run('d1', 'migrations', 'apply', uuid, '--dir', 'migrations');
-    }
+    if (!readOnly) writeFileSync('.deploy/targets/' + profile + '.json', JSON.stringify(config));
+    const migrate = (...extra: string[]) => run('d1', 'migrations', 'apply', uuid, '--dir', 'migrations', ...extra);
     if (dry) {
       const temporary = createMaterial(fapi);
       await withSecretsFile({
         SIGNING_KEY: JSON.stringify(temporary.signing),
         ...(fapi ? { DPOP_NONCE_SECRET: temporary.nonce } : {}),
-      }, async file => run('deploy', '--secrets-file', file));
-      const { smokeTest } = await import('./lib/smoke.js');
-      await smokeTest(config, temporary);
+      }, async file => {
+        const state = file + '.d1';
+        // Simulate the first deploy and a rerun. The smoke test checks the migration history.
+        migrate('--persist-to', state);
+        migrate('--persist-to', state);
+        run('deploy', '--secrets-file', file);
+        const { smokeTest } = await import('./lib/smoke.js');
+        await smokeTest(config, temporary, state);
+      });
       return;
     }
+    if (!readOnly) migrate();
     const store = backup(api, zone, uuid);
     const context = [zone.account.id, zone.id, name].join('/');
     const previous = await store.load();

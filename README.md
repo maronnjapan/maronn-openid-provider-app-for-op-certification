@@ -23,7 +23,7 @@
 
 - Cloudflare で DNS を管理していて、ステータスが **Active** のゾーンを選ぶ。以下の例では `example.com` を使う。実際には自分のゾーン名に置き換える。
 - Workers の [Custom Domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/)、D1、[Cloudflare 管理 CA による mTLS](https://developers.cloudflare.com/ssl/client-certificates/enable-mtls/) が必要。初回は Worker 6 件、D1 6 件、ホスト名 10 件、[クライアント証明書](https://developers.cloudflare.com/ssl/client-certificates/create-a-client-certificate/) 30 枚を使用する。割り当て上限と料金を確認する。
-- FAPI のホストには TLS 1.2 以上と許可した ECDHE + AES-GCM 暗号スイートを設定する。ホスト単位の設定には Advanced Certificate Manager が必要。既存のゾーン設定が要件を満たす場合も利用できる。どちらも使えないときは対象の Worker の処理をエラーで終了する。契約やゾーン全体の TLS 設定は自動変更しない。
+- FAPI の公開前に [TLS と mTLS の設定](#tls-と-mtls-の設定) を確認する。ホスト別に設定する場合は Advanced Certificate Manager が必要。既存のゾーン設定が要件を満たす場合も利用できる。
 
 ### 2. Cloudflare で API トークンを作る
 
@@ -135,8 +135,72 @@ pnpm run deploy
 | `CLOUDFLARE_API_TOKEN が必要です。` | Actions の **Secrets** に正しい名前で登録したか確認する。ローカルでは `export` したシェルで実行する。 |
 | HTTP 401、403 | トークンの有効期限、貼り付け形式、IP 制限、エラーに表示された API の対象と権限を確認する。 |
 | 有効なゾーンを一つだけ選べない | ゾーンが Active か、Zone → Zone → Read があるか、`CLOUDFLARE_ZONE` が正しいかを確認する。 |
-| TLS 設定に失敗する | Zone → SSL and Certificates → Edit、Advanced Certificate Manager の利用可否、ゾーンの既存 TLS 設定を確認する。 |
+| TLS 設定に失敗する | SSL and Certificates の Edit、Zone Settings の Read、[ホスト別設定とゾーンの判定条件](#公開前に-cloudflare-で確認すること)を確認する。TLS 設定は Worker 公開後に行うため、失敗しても公開は取り消されない。原因を解消して再実行する。 |
+| mTLS の動作確認に失敗する | [サーバー証明書と mTLS の対象](#公開後にサーバー証明書と-mtls-を確認する)を確認する。DNS や証明書の反映待ちなら、反映後に再度 `deploy` する。 |
 | 保存済み設定を復号できない | 初回の `OP_STATE_KEY`、または初回に使ったトークンの文字列を `OP_STATE_KEY` に指定する。 |
+
+## TLS と mTLS の設定
+
+**初回に確認するのは、対象ゾーンで FAPI 用の TLS 設定を適用できるかどうか。** DNS レコード、HTTPS 用のサーバー証明書、試験用のクライアント証明書は `deploy` で用意する。証明書や秘密鍵を GitHub Secrets に登録する作業はない。
+
+### 公開前に Cloudflare で確認すること
+
+1. Cloudflare ダッシュボードで対象ゾーン（例 `example.com`）を選び、**SSL/TLS → [Edge Certificates](https://dash.cloudflare.com/?to=/:account/:zone/ssl-tls/edge-certificates)** を開く。ここで扱うのはブラウザーや Conformance Suite から Cloudflare までの TLS。オリジン向けの暗号化モードの変更や Origin CA 証明書の発行は不要。
+2. **[Advanced Certificate Manager](https://dash.cloudflare.com/?to=/:account/:zone/ssl-tls/acm/)（ACM）** の契約状況を確認する。Custom Domain のサーバー証明書が自動発行されても、ホスト別の TLS 設定には別途 [ACM](https://developers.cloudflare.com/ssl/edge-certificates/advanced-certificate-manager/) が必要。ACM が有効なら、[手順 2](#2-cloudflare-で-api-トークンを作る)の権限を付けたトークンで `deploy` する。スクリプトが **Zone → SSL and Certificates → Edit** の権限を使ってホスト別に設定する。
+3. ACM が使えない場合は、**Edge Certificates** に戻り、**Minimum TLS Version** と **Cipher suites** を確認する。ホスト別の設定に失敗すると、スクリプトは **Zone → Zone Settings → Read** で既存のゾーン設定を読み、下表の条件で判定する。契約やゾーン全体の設定は自動変更しない。
+
+| ゾーンの Minimum TLS Version | ホスト別設定を適用できなかった場合の判定 |
+|---|---|
+| `1.3` | そのまま続行。TLS 1.3 に対応したクライアントが必要 |
+| `1.2` | `ciphers` が空でなく、すべての項目が次の 4 種類に含まれていれば続行 |
+| `1.0` / `1.1` | 対象 Worker のデプロイをエラーにする |
+
+条件を満たさない場合は、次のいずれかを選んでから `deploy` する。
+
+- **他のサイトと共有するゾーン** では、対象ゾーンで有料の ACM を有効にし、ホストごとに設定する。ゾーン全体の最低バージョンや暗号スイートを変更すると、他のサイトにも接続できなくなるクライアントが出る可能性がある。
+- **試験専用ゾーン** で全クライアントが TLS 1.3 に対応している場合は、**Edge Certificates → [TLS 1.3](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/tls-13/)** を **On** にし、**Minimum TLS Version** で **TLS 1.3** を選ぶ方法もある。On にするだけでは古い TLS も引き続き使える。最低バージョンを 1.3 にすると TLS 1.2 のみ対応のクライアントは接続できない。
+
+[ホスト別設定の処理](scripts/lib/cloudflare.ts)は、FAPI の通常ホストと mTLS 用ホストの計 8 件に対して、[Minimum TLS Version](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/minimum-tls/) に `1.2`、[Cipher suites](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/cipher-suites/customize-cipher-suites/) に次の 4 種類を指定する。
+
+```text
+ECDHE-ECDSA-AES128-GCM-SHA256
+ECDHE-RSA-AES128-GCM-SHA256
+ECDHE-ECDSA-AES256-GCM-SHA384
+ECDHE-RSA-AES256-GCM-SHA384
+```
+
+[Cipher suites → Configure → Custom](https://developers.cloudflare.com/ssl/edge-certificates/additional-options/cipher-suites/customize-cipher-suites/dashboard/) はゾーン全体の設定。ホスト別の設定は API 経由で適用されるため、この画面で 4 種類を選び直す必要はない。TLS 1.3 の暗号スイートは Cloudflare が管理する。
+
+### 公開後にサーバー証明書と mTLS を確認する
+
+GitHub Actions の **Summary → deploy (6 Workers)** に表示されたホスト名を使う。以下は `sp` の例で、`a1b2c3d4` はゾーン ID から自動生成される値。
+
+| 対象 | ホスト名の例 | TLS 設定 | クライアント証明書の提示 |
+|---|---|---|---|
+| `oidc`、`logout` | `maronn-oidc-a1b2c3d4.example.com` | ゾーンの既存設定 | 求めない |
+| `sp`、`jar`、`jarm`、`both` の通常ホスト | `maronn-sp-a1b2c3d4.example.com` | FAPI 用 | 求めない |
+| 同じ 4 Worker の mTLS 用ホスト | `mtls-maronn-sp-a1b2c3d4.example.com` | FAPI 用 | Cloudflare が要求・検証する |
+
+1. **サーバー証明書** — **Workers & Pages → 対象 Worker → Settings → Domains & Routes** で Custom Domain を確認する。ゾーンの **SSL/TLS → Edge Certificates** で対象ホストをカバーする証明書が **Active** になるのを待つ。
+2. **mTLS の対象** — **SSL/TLS → [Client Certificates](https://dash.cloudflare.com/?to=/:account/:zone/ssl-tls/client-certificates) → Hosts → Edit** を開く。このアプリ用に `mtls-` で始まる 4 件だけが追加されたことを確認する。通常ホストも追加すると、ログイン時にブラウザーが証明書の選択を求めることがある。既存の他サービスのホストは削除しない。
+3. **試験用クライアント証明書** — スクリプトが鍵と署名要求（CSR）を生成し、[Cloudflare 管理 CA](https://developers.cloudflare.com/ssl/client-certificates/enable-mtls/) から有効期間 365 日の証明書を取得する。Conformance Suite には[生成したプラン設定](#conformance-suite-で使う)の `mtls` / `mtls2` で渡す。ブラウザーへのインポートは不要。残り 7 日未満の証明書は次の `deploy` で更新されるので、更新後はプラン設定を再取得する。
+
+ホストの関連付けだけでは、証明書のない通信をすべて遮断する WAF ルールは作成されない。[Worker](src/mtls.ts) は Cloudflare が `request.cf.tlsClientAuth` に設定した検証結果を使う。証明書が提示済み・検証成功・失効なしの場合に限り、登録情報やトークンとの照合に Subject DN と SHA-256 フィンガープリントを使う。証明書を転送する HTTP ヘッダーの設定は不要。
+
+### 接続を確認する
+
+`curl`、`jq`、OpenSSL のある環境で、次の `HOST` を `sp` の issuer のホスト名（`https://` と末尾の `/` を除く）に置き換えて実行する。API トークンやクライアント証明書は不要。
+
+```bash
+HOST='maronn-sp-a1b2c3d4.example.com'
+curl -fsS "https://$HOST/.well-known/openid-configuration" | jq '{issuer, mtls_endpoint_aliases}'
+openssl s_client -connect "$HOST:443" -servername "$HOST" \
+  -verify_hostname "$HOST" -verify_return_error -tls1_2 -brief </dev/null
+```
+
+- Discovery の `issuer` は通常ホスト、`mtls_endpoint_aliases` の `token_endpoint` と `introspection_endpoint` は `mtls-` 付きのホストを指す。mTLS 用ホストに Discovery や `/authorize` を要求すると `404` になる。
+- OpenSSL で `Verification: OK`、`TLSv1.2`、上記 4 種類のうち 1 つが表示されれば、その接続でのサーバー証明書と暗号スイートを確認できる。最低バージョンが `1.3` の場合は `-tls1_2` を `-tls1_3` に変更する。
+- mTLS の合否は `deploy` の[自動検証](scripts/lib/verify.ts)で確認する。FAPI の各 `/introspect` に未知のトークンを送り、登録済みの証明書なら `{"active":false}`、同じクライアント ID に別の証明書を使うと `401` になることを検証する。`dry-run` では実際の Cloudflare の証明書や TLS 設定は確認できない。
 
 ## デプロイ処理と再実行
 

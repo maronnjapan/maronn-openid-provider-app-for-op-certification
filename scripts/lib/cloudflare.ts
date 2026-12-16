@@ -54,6 +54,14 @@ export async function database(api: Api, zone: Zone, name: string, readOnly: boo
   return (await api<Database>(path, 'POST', { name })).uuid;
 }
 
+/** Send the seed in the HTTPS body. cf d1 query --sql would expose it in process arguments. */
+export async function seedDatabase(api: Api, zone: Zone, uuid: string, sql: string) {
+  const rows = await api<Array<{ success: boolean }>>(
+    '/accounts/' + zone.account.id + '/d1/database/' + uuid + '/query', 'POST', { sql },
+  );
+  if (!rows.length || rows.some(row => !row.success)) throw new ScriptError('D1 の初期データ登録に失敗しました。');
+}
+
 /** Store only authenticated ciphertext. Each profile uses its own database. */
 export function backup(api: Api, zone: Zone, uuid: string) {
   const query = async (sql: string, params: string[] = []) => {

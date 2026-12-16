@@ -1,7 +1,6 @@
 import { applyOidc } from './apply.js';
 import { createProviderConfig } from './config.js';
 import { createDatabase, createProviderStores } from './db/index.js';
-import { certificatePolicy } from './features/mtls/certificate.js';
 import { mtlsRequestOf } from './features/mtls/request.js';
 import { readCertificateThumbprint } from './features/mtls/binding.js';
 import { verifyCertificateBoundUserInfoAccess } from './features/mtls/steps/verify-certificate-bound-access-token.js';
@@ -12,7 +11,6 @@ import { MTLS_ALIAS_ENDPOINT_PATHS } from './mtls-endpoint-aliases.js';
 import { createSigningKeyProvider } from '../../src/keys/signing-key.js';
 import { worker } from '../../src/worker.js';
 
-certificatePolicy.source = 'cloudflare';
 const paths = new Set(['/par', '/token', '/userinfo', '/introspect', '/revoke']);
 
 export default worker((app, env) => {

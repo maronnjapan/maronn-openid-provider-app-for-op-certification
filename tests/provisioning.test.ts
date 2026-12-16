@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMaterial, seal, unseal } from '../scripts/lib/material.js';
 import { createPlans } from '../scripts/lib/plans.js';
-import { database, enableMtls, secureHost, selectZone, type Api } from '../scripts/lib/cloudflare.js';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { providerTargets, runProviders, planCounts } from '../scripts/lib/deploy.js';
+import { database, enableMtls, secureHost, selectZone, seedDatabase, type Api } from '../scripts/lib/cloudflare.js';
 
 const zone = { id: 'zone', name: 'example.org', account: { id: 'account' } };
 
@@ -63,4 +67,42 @@ test('encrypted deployment state is reusable only with the same key and context'
     assert.equal(JSON.stringify(client.keys).includes('"d":'), false);
     assert.notEqual(client.dpopBoundAccessTokens, client.tlsClientCertificateBoundAccessTokens);
   }
+});
+
+test('one deploy targets six independent issuers and four mTLS aliases even if a Worker fails', async t => {
+  const suite = 'https://suite.example.org';
+  const targets = providerTargets(zone, suite, 'deploy');
+  assert.deepEqual(providerTargets(zone, suite, 'dry-run'), targets);
+  assert.deepEqual(providerTargets(zone, suite, 'plans'), targets);
+  assert.deepEqual(providerTargets(zone, suite, 'rotate-oidc-key'), [targets[0]]);
+  assert.equal(new Set(targets.map(t => t.name)).size, 6);
+  assert.equal(new Set(targets.flatMap(t => t.mtls ? [t.issuer, t.mtls] : [t.issuer])).size, 10);
+  assert.equal(targets.reduce((n, t) => n + planCounts[t.profile], 0), 73);
+  const dir = mkdtempSync(join(tmpdir(), 'op-deploy-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const summary = join(dir, 'summary.md');
+  t.mock.method(console, 'log', () => {});
+  t.mock.method(console, 'error', () => {});
+  const attempts: string[] = [];
+  await assert.rejects(runProviders('deploy', targets, async ({ profile }) => {
+    attempts.push(profile);
+    if (profile === 'logout' || profile === 'jar') throw new Error('private value');
+  }, summary), /logout, jar/);
+  assert.deepEqual(attempts, ['oidc', 'logout', 'sp', 'jar', 'jarm', 'both']);
+  const report = readFileSync(summary, 'utf8');
+  assert.equal(report.match(/FAILED/g)?.length, 2);
+  assert.equal(report.match(/ OK /g)?.length, 4);
+  assert.ok(!report.includes('private value'));
+});
+
+test('seed data goes directly to the selected D1 database and partial failures stop publication', async () => {
+  const sql = 'SELECT 1; SELECT 2;';
+  const api = (async (path, method, body) => {
+    assert.equal(path, '/accounts/account/d1/database/db-id/query');
+    assert.equal(method, 'POST');
+    assert.deepEqual(body, { sql });
+    return [{ success: true }, { success: false }];
+  }) as Api;
+  await assert.rejects(seedDatabase(api, zone, 'db-id', sql), /D1/);
+  await seedDatabase((async () => [{ success: true }]) as Api, zone, 'db-id', sql);
 });

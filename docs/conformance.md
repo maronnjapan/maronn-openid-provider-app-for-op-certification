@@ -1,5 +1,7 @@
 # OpenID Conformance Suite のローカル試験記録
 
+以下は [aac5ebc](https://github.com/maronnjapan/maronn-openid-provider-app-for-op-certification/commit/aac5ebcde52321d3ba022256db8c301200cc03ef) 時点の記録。CLI 生成後のカスタマイズと `cf deploy` への移行後は、CI のテストとローカル起動試験の結果を参照する。
+
 [実行したモジュールの一覧](conformance.csv) は公式スイート 5.3.5 のローカル実行ログから、プラン、variant、モジュール、バージョンと結果を抜き出したもの。秘密鍵、トークン、アカウント情報、試験用 URL は含まない。同じプラン・variant とモジュール・variant で再試験したものは最後の結果を掲載した。
 
 | Worker | スイートが受理したプラン数 | 確認したモジュールと variant の組み合わせ | PASSED |

@@ -1,0 +1,61 @@
+--- a/features/par/feature.ts
++++ b/features/par/feature.ts
+@@ -3,7 +3,7 @@
+ import './dependencies.js';
+ import { parConfig } from './config.js';
+ import { parApp } from './endpoints/par/pipeline.js';
+-import { parStore } from './store.js';
++import { parStore, persistentParStore } from './store.js';
+
+ /**
+  * Pushed Authorization Requests (RFC 9126): POST /par, and the
+@@ -21,5 +21,8 @@
+     pushed_authorization_request_endpoint: `${issuer}/par`,
+     ...(parConfig.requirePushedAuthorizationRequests ? { require_pushed_authorization_requests: true } : {}),
+   }),
+-  context: ({ deps }) => parConfig.allowPendingRequestReuse ? pendingRequestContext(parStore, deps.transactionStore) : { parStore },
++  context: ({ deps, stores }) => {
++    const store = stores.featureRecords ? persistentParStore(stores.featureRecords) : parStore;
++    return parConfig.allowPendingRequestReuse ? pendingRequestContext(store, deps.transactionStore) : { parStore: store };
++  },
+ });
+--- a/features/par/store.ts
++++ b/features/par/store.ts
+@@ -1,3 +1,4 @@
++import type { FeatureRecords } from '../../store.js';
+ import type {
+   PushedAuthorizationRecord,
+   PushedAuthorizationRequestStore,
+@@ -71,3 +72,32 @@
+ export const parStore: PushedAuthorizationRequestStore =
+   (parStoreRegistry.__oidcPushedAuthorizationRequestStore ??=
+     new InMemoryPushedAuthorizationRequestStore());
++
++/** JSON から PAR の日時を復元する。有効期限の判定は resolvePushedRequestUri が行う。 */
++function decodePushedRequest(payload?: string): PushedAuthorizationRecord | null {
++  if (payload === undefined) return null;
++  const record = JSON.parse(payload) as PushedAuthorizationRecord;
++  return { ...record, createdAt: new Date(record.createdAt), expiresAt: new Date(record.expiresAt) };
++}
++
++/**
++ * 複数のインスタンスから使える PAR ストアを返す。
++ *
++ * 表示中の認可を完了できるよう、保存期間にはトランザクションの 10 分を加える。
++ * 再表示は期限内に限り、完了時には一つの DELETE RETURNING で消費する。
++ *
++ * @spec RFC 9126 §7.3
++ */
++export function persistentParStore(records: FeatureRecords): PushedAuthorizationRequestStore {
++  return {
++    async save(record) {
++      await records.insert('par', record.requestUri, JSON.stringify(record), Math.ceil(record.expiresAt.getTime() / 1000) + 600);
++    },
++    async read(uri) {
++      return decodePushedRequest(await records.read('par', uri));
++    },
++    async consume(uri) {
++      return decodePushedRequest(await records.take('par', uri));
++    },
++  };
++}

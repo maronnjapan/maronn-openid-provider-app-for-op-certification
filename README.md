@@ -28,11 +28,19 @@
 
 ### GitHub Actions
 
-リポジトリの Actions secret に `CLOUDFLARE_API_TOKEN` を登録する。[ワークフロー](.github/workflows/cloudflare.yml) は既定ブランチが `main` の場合、そのブランチへの push で検証とデプロイを行う。既定ブランチから Run workflow の `deploy` でも実行できる。PR およびトークン未設定の push では生成、型検査、テスト、6 Worker の Wrangler ドライランまでを行う。
+**1 回の `deploy` で上の 6 アプリすべてを別々の Worker として公開する。** 各 Worker は固有の issuer と D1 を持つ。試験ごとに同じ Worker を設定し直す必要はない。
+
+1. リポジトリの Actions secret に `CLOUDFLARE_API_TOKEN` を登録する。
+2. `main` への push または [Actions](.github/workflows/cloudflare.yml) の Run workflow で、既定ブランチの `deploy` を実行する。
+3. 実行結果の Summary にある `deploy (6 Workers)` で、各アプリの issuer、mTLS 別名、プラン数、公開後の動作確認結果を見る。
+
+[対象の一覧](scripts/lib/profiles.ts) を生成とデプロイで共有する。管理 CA に関連付けるホスト名を一括で更新する API があるため、[各 Worker の処理](scripts/lib/deploy.ts) は順番に行う。個別に失敗した場合も残りを試み、最後に失敗した Worker の名前を表示してジョブを失敗にする。先に公開した Worker は稼働を続ける。トークンやゾーンの選択など、全体で共有する前提の確認に失敗した場合は公開を開始しない。
+
+PR とトークン未設定の push では、生成、型検査、テスト、6 アプリのローカル起動確認までを行う。Summary の `dry-run` はローカルでの結果を示す。`rotate-oidc-key` は鍵の切り替え専用で、公開対象は `oidc` のみ。
 
 ### ローカルから同じ全構成をデプロイ
 
-Node.js 24、pnpm 11.25.0、OpenSSL を使う。トークンはあらかじめ環境変数に渡す。以下は対話入力を要求しない。
+Node.js 24.22.0 以降の 24 系、pnpm 11.25.0、Git、OpenSSL を使う。トークンはあらかじめ環境変数に渡す。以下は対話入力を要求しない。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -41,10 +49,10 @@ pnpm run deploy
 
 [scripts/cloudflare.ts](scripts/cloudflare.ts) がゾーンを検索し、各 Worker について次の処理を行う。
 
-1. ゾーン ID から決定した名前で D1 を作成または再利用し、未適用のマイグレーションを実行する。
+1. ゾーン ID から決定した名前で D1 を作成または再利用し、`cf d1 migrations apply` で未適用のマイグレーションを実行する。
 2. 鍵や試験アカウントを作成または復元する。mTLS を使うクライアントは鍵と CSR を生成し、Cloudflare の API で署名してもらう。残存期間が 7 日を切った証明書はデプロイ時に更新する。
-3. CLI の `registerClient` / `registerUser` で初期データを作り、D1 へ登録する。署名鍵と FAPI 用の DPoP nonce 秘密値は Worker Secrets に設定する。
-4. `maronn-<worker>-<ゾーン ID のハッシュ先頭 8 桁>.<ゾーン名>` に公開する。FAPI の 4 Worker は `mtls-` を先頭に付けた別名も作り、管理 CA に関連付ける。既存の別ホストの関連付けは維持する。workers.dev とプレビュー URL は無効にする。
+3. CLI の `registerClient` / `registerUser` で初期データを作り、D1 API のリクエスト本文に入れて登録する。SQL や鍵をコマンド引数に載せない。署名鍵と FAPI 用の DPoP nonce 秘密値は Worker Secrets に設定する。
+4. [cloudflare.config.ts](cloudflare.config.ts) で `cf deploy --mode <worker>` の生成物とバインディングを選び、`maronn-<worker>-<ゾーン ID のハッシュ先頭 8 桁>.<ゾーン名>` に公開する。FAPI の 4 Worker は `mtls-` を先頭に付けた別名も作り、管理 CA に関連付ける。既存の別ホストの関連付けは維持する。workers.dev とプレビュー URL は無効にする。
 5. Discovery の issuer と JWKS の署名鍵を確認する。全 FAPI ホストの mTLS 別名でイントロスペクションを呼び、登録済み証明書で成功し、別のクライアントの証明書で拒否されることを確かめる。`sp` では Client Credentials のトークンを取得し、`/accounts` が発行時と同じ証明書だけを受け付けることも確認する。伝播待ちがタイムアウトした場合は同じコマンドで再実行できる。
 
 | 任意の設定 | 用途 |
@@ -75,12 +83,19 @@ pnpm run plans
 
 Dynamic OP の `oidcc-server-rotate-keys` が鍵の切り替えを要求したら、Actions の `rotate-oidc-key` または `pnpm run deploy --rotate-oidc-key` を実行する。新しい鍵で署名し、前の公開鍵は JWKS に残す。FAPI で認可完了前の PAR 再表示を確かめるときは、1 回目はログインせずに 2 回目で認可する。再ログイン画面、エラー画面、ログアウト確認画面などの提出はスイートの指示に従う。認定申請と審査は別途必要になる。
 
-## 実装と検証
+## CLI による生成とアプリ側の変更
 
-- npm の `@maronn-openid-connect/cli@0.22.0` と `@maronn-openid-connect/core@0.14.0` を固定した。[generate.ts](scripts/generate.ts) が `postinstall` で Hono の SQL 版を [プロファイル別のオプション](scripts/lib/profiles.ts) で生成する。生成物は `generated/` 以下にあり、再生成で置き換わる。
-- [maronn-openid-connect の PR #322](https://github.com/maronnjapan/maronn-openid-connect/pull/322) の未公開の変更は [pnpm のパッチ](patches/maronn-cli-0.22.0.patch) として npm 版 CLI の Hono テンプレートにも適用する。変更内容は SQL での PAR と Dynamic 登録の永続化、Workers の TLS 情報、Workers の型との互換性。次の CLI 更新時に取り込み済みの差分を外す。
-- [Workers の起動コード](workers/) は D1、署名鍵、issuer、プロファイルの設定を生成物につなぐ。FAPI 用の試験リソース `GET /accounts` は生成されたトークンストアと DPoP、証明書束縛の検査を使う。
-- mTLS の TLS 終端、証明書チェーンと失効の検証は Cloudflare に任せる。`certificatePolicy.source = 'cloudflare'` により `request.cf.tlsClientAuth` の提示・検証成功・未失効のフラグがそろった場合だけ、検証済みの主体 DN と SHA-256 指紋を扱う。OP では登録したクライアントとの対応とアクセストークンの束縛を確認する。外部の `Client-Cert` や転送ヘッダーを信頼しない。プロビジョニングで OpenSSL を使うのは鍵と CSR の作成、発行された主体 DN の読み取りに限る。
+1. [generate.ts](scripts/generate.ts) が npm 公開版の `@maronn-openid-connect/cli@0.22.0` を使い、一時ディレクトリにプロファイルごとの Hono アプリを生成する。コマンドは `maronn-oidc generate hono --db sql` に [各プロファイルの引数](scripts/lib/profiles.ts) を加えたもの。実行時は `@maronn-openid-connect/core@0.14.0` を使う。
+2. [customize.ts](scripts/lib/customize.ts) が生成済みのファイルにだけ変更を適用する。D1 の接続先と [Worker の起動コード](workers/) を組み込み、Web API の型を Workers に合わせる。インストールした CLI やテンプレートは変更しない。
+3. [PR #322](https://github.com/maronnjapan/maronn-openid-connect/pull/322) の SQL 永続化は、公開版に入るまで [sql.patch](patches/sql.patch)、[sql-registration.patch](patches/sql-registration.patch)、[sql-par.patch](patches/sql-par.patch) で補う。CLI を更新するときは、取り込まれた差分を外す。差分の適用に失敗したら生成を中止する。
+4. FAPI では、生成した `mtlsRequestOf` と `readClientCertificate` を[認定アプリの実装](src/mtls.ts) に差し替え、[静的クライアントの主体 DN 照合](patches/static-subject-dn.patch) を追加する。`GET /accounts` は生成されたトークンストア、DPoP、証明書束縛の検査を使う。
+5. 変更が完了したアプリを `generated/<worker>/` に配置する。CI では `pnpm run generate` を明示的に実行し、通常のローカルインストールでは `postinstall` から同じ処理を呼び出す。再生成で上書きされるため、修正は生成スクリプトや差し替え元に加える。
+
+TLS 終端、証明書チェーンと失効の検証は Cloudflare に任せる。アプリは `request.cf.tlsClientAuth` に提示・検証成功・未失効のフラグ、主体 DN、SHA-256 指紋がそろった場合だけ、その値を登録クライアントとトークンの照合に使う。外部の `Client-Cert` や転送ヘッダーを信頼しない。証明書の発行時には OpenSSL で鍵と CSR を作成し、発行された証明書から登録用の主体 DN を読み取る。
+
+## ビルドと検証
+
+[Cloudflare CLI の CI 手順](https://developers.cloudflare.com/cf/ci/) に沿って、6 アプリのデプロイには `cf@1.1.0` を使う。[cf のビルド仕様](https://developers.cloudflare.com/cf/projects/) に従い、バンドルは Wrangler に委ねる。対象の D1 ID とホスト名はスクリプトが `.deploy/targets/` に書き込み、秘密値は一時ファイル経由で渡す。
 
 ```sh
 pnpm run generate
@@ -89,6 +104,8 @@ pnpm test
 pnpm run deploy --dry-run
 ```
 
-`--dry-run` はクラウドの認証情報を必要とせず、仮のホスト名と秘密値で各バンドルを検証する。ローカルで単体の OIDC Worker を起動する場合は `pnpm run setup:local` の後に `pnpm run dev` を実行する。従来の単体用 `pnpm run deploy:basic` と `pnpm run destroy` は `wrangler.jsonc` の構成専用で、上記の 6 Worker は対象外。
+`--dry-run` はクラウドの認証情報を必要とせず、仮のホスト名と秘密値で各バンドルを検証する。[ローカル起動試験](scripts/lib/smoke.ts) では各ビルドを Miniflare 上で起動し、ローカル D1 にマイグレーションと試験データを適用して、公開時と同じ確認を行う。ここでの TLS 検証結果は模擬値を使う。
+
+ローカルで単体の OIDC Worker を起動する場合は `pnpm run setup:local` の後に `pnpm run dev` を実行する。従来の単体用 `pnpm run deploy:basic` と `pnpm run destroy` は `wrangler.jsonc` の構成専用で、上記の 6 Worker は対象外。
 
 [公式スイートによるローカル試験記録](docs/conformance.md) には実行環境、確認したモジュール、未確認の範囲を記載した。

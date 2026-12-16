@@ -56,7 +56,7 @@ export function hasDeployedSigningKey(): boolean {
 }
 
 /**
- * Run use() with a secrets file (wrangler deploy --secrets-file) that holds
+ * Run use() with a secrets file (--secrets-file) that holds
  * the given secrets. The file is readable by the current user only and is
  * removed afterwards.
  */

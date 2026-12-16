@@ -4,5 +4,3 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - '@maronn-openid-connect/cli@0.22.0'
   - '@maronn-openid-connect/core@0.14.0'
-patchedDependencies:
-  '@maronn-openid-connect/cli@0.22.0': patches/maronn-cli-0.22.0.patch

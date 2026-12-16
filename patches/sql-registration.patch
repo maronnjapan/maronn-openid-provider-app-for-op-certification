@@ -1,0 +1,110 @@
+--- a/features/dynamic-client-registration/feature.ts
++++ b/features/dynamic-client-registration/feature.ts
+@@ -4,13 +4,14 @@
+ import { registerApp } from './endpoints/register/pipeline.js';
+ import {
+   dynamicClientStore,
++  persistentClientStore,
+   withDynamicallyRegisteredClientKeys,
+   withDynamicallyRegisteredClients,
+ } from './store.js';
+
+ /**
+  * OAuth 2.0 Dynamic Client Registration (RFC 7591): POST
+- * /register. The clients it issues are kept in an in-memory store
++ * /register. The clients it issues are kept in the SQL or in-memory store
+  * (store.ts) and resolved after the configured clients, so a static
+  * registration always wins; the public keys a registration carried (jwks)
+  * are handed out by the ClientKeyResolver the same way. Registration
+@@ -23,12 +24,14 @@
+   routes: [{ path: '/register', app: registerApp, methods: ['POST'], cors: 'protected' }],
+   // OIDC Discovery 1.0 §3: registration_endpoint.
+   discovery: (issuer) => ({ registration_endpoint: `${issuer}/register` }),
+-  context: ({ deps, options }) => ({
+-    dynamicClientStore,
+-    dynamicClientRegistrationConfig: extendDynamicClientRegistrationConfig(dynamicClientRegistrationConfig, options.dynamicClientRegistration),
+-    // Dynamically registered clients, and their keys, resolve after the configured clients.
+-    clientResolver: withDynamicallyRegisteredClients(deps.clientResolver),
+-    tokenClientResolver: withDynamicallyRegisteredClients(deps.tokenClientResolver),
+-    clientKeyResolver: withDynamicallyRegisteredClientKeys(deps.clientKeyResolver),
+-  }),
++  context: ({ deps, options, stores }) => {
++    const store = stores.featureRecords ? persistentClientStore(stores.featureRecords) : dynamicClientStore;
++    return {
++      dynamicClientStore: store,
++      dynamicClientRegistrationConfig: extendDynamicClientRegistrationConfig(dynamicClientRegistrationConfig, options.dynamicClientRegistration),
++      clientResolver: withDynamicallyRegisteredClients(deps.clientResolver, store),
++      tokenClientResolver: withDynamicallyRegisteredClients(deps.tokenClientResolver, store),
++      clientKeyResolver: withDynamicallyRegisteredClientKeys(deps.clientKeyResolver, store),
++    };
++  },
+ });
+--- a/features/dynamic-client-registration/store.ts
++++ b/features/dynamic-client-registration/store.ts
+@@ -1,4 +1,5 @@
+ import type { ClientKeyResolver, ClientKeysByPurpose, ClientResolver, JwkSet, TokenClientResolver } from '@maronn-openid-connect/core';
++import type { FeatureRecords } from '../../store.js';
+ import type { DynamicallyRegisteredClient } from './registered-client.js';
+ import type { ClientRegistration, RegisteredClient } from '../../config.js';
+
+@@ -147,7 +148,7 @@
+  */
+ export function withDynamicallyRegisteredClients<
+   Resolver extends ClientResolver | TokenClientResolver,
+->(base: Resolver): Resolver {
++>(base: Resolver, store = dynamicClientStore): Resolver {
+   return {
+     ...base,
+     async findClient(clientId: string): Promise<RegisteredClient | null> {
+@@ -155,7 +156,7 @@
+       if (registered) {
+         return registered;
+       }
+-      const registration = await dynamicClientStore.get(clientId);
++      const registration = await store.get(clientId);
+       if (!registration) {
+         return null;
+       }
+@@ -178,7 +179,7 @@
+  * そのリゾルバは、この機能が広げた `clientResolver` でクライアントを探すので、動的に登録したものも同じ扱いになる。
+  *
+  */
+-export function withDynamicallyRegisteredClientKeys(base: ClientKeyResolver): ClientKeyResolver {
++export function withDynamicallyRegisteredClientKeys(base: ClientKeyResolver, store = dynamicClientStore): ClientKeyResolver {
+   return {
+     ...base,
+     async findClientKeys(clientId, purpose, hint): Promise<JwkSet> {
+@@ -186,8 +187,32 @@
+       if (registered.keys.length > 0) {
+         return registered;
+       }
+-      const registration = await dynamicClientStore.get(clientId);
++      const registration = await store.get(clientId);
+       return { keys: [...(registration?.keys?.[purpose]?.keys ?? [])] };
+     },
+   };
+ }
++
++/**
++ * 動的登録の読み書きと件数の取得を同じ永続ストアで行う。
++ *
++ * 公開鍵を用途ごとに保存し、静的クライアントと同じくシークレットはハッシュだけを残す。
++ *
++ * @spec RFC 7591 §3.2
++ */
++export function persistentClientStore(records: FeatureRecords): DynamicallyRegisteredClientStore {
++  return {
++    async save(registration) {
++      if (registration.clientSecret !== undefined) throw new Error('Store only hashed client secrets');
++      await records.insert('dcr', registration.clientId, JSON.stringify(registration));
++    },
++    async get(id) {
++      const payload = await records.read('dcr', id);
++      return payload === undefined ? undefined : JSON.parse(payload) as ClientRegistration;
++    },
++    count: () => records.count('dcr'),
++    async delete(id) {
++      await records.take('dcr', id);
++    },
++  };
++}

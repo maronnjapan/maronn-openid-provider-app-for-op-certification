@@ -41,3 +41,6 @@ lerna-debug.log*
 
 # CLI output recreated at install time from the pinned npm package
 generated/
+
+# Local cf build output
+.cloudflare/

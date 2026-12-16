@@ -1,23 +1,28 @@
-import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { verify } from './lib/verify.js';
-import { backup, cloudflare, database, enableMtls, issueCertificate, secureHost, selectZone } from './lib/cloudflare.js';
+import { backup, cloudflare, database, enableMtls, issueCertificate, secureHost, selectZone, seedDatabase } from './lib/cloudflare.js';
 import { withSecretsFile } from './lib/keys.js';
 import { createMaterial, seal, signingKey, unseal } from './lib/material.js';
-import { createPlans, seedSql, type Plan, type Target } from './lib/plans.js';
-import { isFapi, profiles, type Profile } from './lib/profiles.js';
+import { createPlans, seedSql, type Plan } from './lib/plans.js';
+import { planCounts, providerTargets, runProviders, type DeployTarget, type Operation } from './lib/deploy.js';
+import { isFapi, type Profile } from './lib/profiles.js';
 import { runMain, ScriptError } from './lib/log.js';
-import { ROOT_DIR, setAccountId, wrangler } from './lib/wrangler.js';
+import { ROOT_DIR } from './lib/wrangler.js';
 
 process.chdir(ROOT_DIR);
 process.umask(0o077);
 
-function run(args: string[]) {
-  const result = wrangler(args);
-  if (!result.ok) {
-    // Never echo SQL, private bindings, or command arguments to CI logs.
-    const code = result.output.match(/\[code: \d+\]/)?.[0] ?? '';
-    throw new ScriptError('wrangler ' + args.slice(0, 2).join(' ') + ' failed ' + code);
+function cf(args: string[], account: string, profile: Profile, dry: boolean) {
+  const env: NodeJS.ProcessEnv = { ...process.env, CI: 'true', CLOUDFLARE_ACCOUNT_ID: account };
+  if (dry) delete env.CLOUDFLARE_API_TOKEN;
+  const result = spawnSync('node_modules/.bin/cf', [
+    ...args, '--mode', profile, ...(dry ? ['--dry-run'] : []),
+  ], { env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+  if (result.status !== 0) {
+    // CLI diagnostics can contain bindings. Keep only the command and the error code.
+    const code = result.error?.message ?? ('exit ' + result.status);
+    throw new ScriptError('cf ' + (args[0] === 'd1' ? 'd1 migrations apply' : 'deploy') + ' failed (' + code + ')');
   }
 }
 
@@ -49,38 +54,29 @@ async function main() {
   const suite = process.env.CONFORMANCE_SUITE_URL || 'https://www.certification.openid.net';
   if (new URL(suite).origin !== suite || !suite.startsWith('https://')) throw new ScriptError('CONFORMANCE_SUITE_URL は HTTPS のオリジンにしてください。');
   const key = process.env.OP_STATE_KEY || token!;
-  const suffix = createHash('sha256').update(zone.id).digest('hex').slice(0, 8);
-  if (!dry) setAccountId(zone.account.id);
-  mkdirSync('.deploy', { recursive: true });
-  for (const profile of profiles) {
-    if (rotate && profile !== 'oidc') continue;
-    const name = 'maronn-' + profile + '-' + suffix;
-    const hostname = name + '.' + zone.name;
-    const mtlsHost = 'mtls-' + hostname;
+  const operation: Operation = dry ? 'dry-run' : readOnly ? 'plans' : rotate ? 'rotate-oidc-key' : 'deploy';
+  const targets = providerTargets(zone, suite, operation);
+  mkdirSync('.deploy/targets', { recursive: true });
+  await runProviders(operation, targets, async target => {
+    const { name, profile, issuer, mtls } = target;
     const fapi = isFapi(profile);
-    const hosts = fapi ? [hostname, mtlsHost] : [hostname];
-    const target: Target = { profile, suite, issuer: 'https://' + hostname, ...(fapi ? { mtls: 'https://' + mtlsHost } : {}) };
     const uuid = dry ? '00000000-0000-0000-0000-000000000000' : await database(api, zone, name, readOnly || rotate);
-    const config = '.deploy/' + profile + '.json';
-    const args = ['--config', config];
-    writeFileSync(config, JSON.stringify({
-      name, main: '../generated/' + profile + '/worker.ts', compatibility_date: '2026-10-15',
-      workers_dev: false, preview_urls: false,
-      routes: hosts.map(pattern => ({ pattern, custom_domain: true, zone_id: zone.id })),
-      d1_databases: [{ binding: 'DB', database_name: name, database_id: uuid, migrations_dir: '../migrations' }],
-      vars: { ISSUER: target.issuer, MTLS_ORIGIN: target.mtls },
-    }, null, 2));
-    console.log(profile + '  ' + target.issuer);
+    const run = (...args: string[]) => cf(args, zone.account.id, profile, dry);
+    const config: DeployTarget = { ...target, uuid };
+    if (!readOnly) {
+      writeFileSync('.deploy/targets/' + profile + '.json', JSON.stringify(config));
+      run('d1', 'migrations', 'apply', uuid, '--dir', 'migrations');
+    }
     if (dry) {
-      // Use the same secrets-file path as the real upload, with disposable values.
       const temporary = createMaterial(fapi);
       await withSecretsFile({
         SIGNING_KEY: JSON.stringify(temporary.signing),
         ...(fapi ? { DPOP_NONCE_SECRET: temporary.nonce } : {}),
-      }, async file => run(['deploy', '--dry-run', '--minify', '--secrets-file', file, ...args]));
-      continue;
+      }, async file => run('deploy', '--secrets-file', file));
+      const { smokeTest } = await import('./lib/smoke.js');
+      await smokeTest(config, temporary);
+      return;
     }
-    if (!readOnly) run(['d1', 'migrations', 'apply', name, '--remote', ...args]);
     const store = backup(api, zone, uuid);
     const context = [zone.account.id, zone.id, name].join('/');
     const previous = await store.load();
@@ -106,26 +102,24 @@ async function main() {
       await persist();
       return certificate;
     });
+    if (plans.length !== planCounts[profile]) throw new ScriptError('試験プラン数が想定と異なります。');
     if (!readOnly) {
       await persist();
+      await seedDatabase(api, zone, uuid, await seedSql(clients, material));
       await withSecretsFile({
         SIGNING_KEY: JSON.stringify(material.signing),
         ...(fapi ? { DPOP_NONCE_SECRET: material.nonce } : {}),
-      }, async file => {
-        const seedFile = file + '.sql';
-        writeFileSync(seedFile, await seedSql(clients, material), { mode: 0o600 });
-        run(['d1', 'execute', name, '--remote', '--file', seedFile, '--yes', ...args]);
-        run(['deploy', '--minify', '--secrets-file', file, ...args]);
-      });
-      if (fapi) {
-        await enableMtls(api, zone, [mtlsHost]);
-        for (const host of hosts) await secureHost(api, zone, host);
+      }, async file => run('deploy', '--secrets-file', file));
+      if (mtls) {
+        const alias = new URL(mtls).hostname;
+        await enableMtls(api, zone, [alias]);
+        for (const host of [new URL(issuer).hostname, alias]) await secureHost(api, zone, host);
       }
       await verify(target, material);
     }
     planFiles(profile, plans, material.passwords);
     console.log('  ' + plans.length + ' plans in .deploy/plans/' + profile);
-  }
+  });
 }
 
 runMain(main);

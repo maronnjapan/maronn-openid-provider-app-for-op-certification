@@ -1,0 +1,86 @@
+--- a/features/mtls/config.ts
++++ b/features/mtls/config.ts
+@@ -14,9 +14,9 @@
+  * client-auth.ts compares the certificate of a request with them.
+  *
+  * A client that authenticates with a certificate a certificate authority
+- * issued registers tls_client_auth (RFC 8705 §2.1) and exactly one of the
+- * tlsClientAuthSan… members below: the subject alternative name the OP is to
+- * expect in the certificate. subject.ts compares the certificate of a request
++ * issued registers tls_client_auth (RFC 8705 §2.1) and either the verified
++ * subject DN or one subject alternative name (the tlsClientAuthSan… fields).
++ * subject.ts compares the certificate of a request
+  * with it, once the reader of the certificate says its chain was validated
+  * (readClientCertificate(), certificate.ts: false as generated).
+  */
+@@ -24,6 +24,8 @@
+
+ declare module '../../config.js' {
+   interface RegisteredClient {
++    /** Static tls_client_auth registration with an exact verified subject DN (RFC 8705 §2.1.2). */
++    tlsClientAuthSubjectDn?: string;
+     /**
+      * EXTENSION (mtls): the tls_client_certificate_bound_access_tokens client
+      * metadata (RFC 8705 §3.4). true says the client uses certificate-bound
+@@ -48,10 +50,8 @@
+      * (RFC 8705 §2.1.2): the dNSName subject alternative name expected in the
+      * certificate of a client that authenticates with tls_client_auth, such
+      * as 'client.example.com'. Compared as the same string, letter case
+-     * included. A client of tls_client_auth registers exactly one of the four
+-     * tlsClientAuthSan… members: with none, or with more than one, it does
+-     * not authenticate (invalid_client). The subject distinguished name
+-     * (tls_client_auth_subject_dn) is not supported. The memory database
++     * included. A client using SAN registers exactly one tlsClientAuthSan…
++     * member and omits tlsClientAuthSubjectDn. The memory database
+      * keeps the member with the client, the SQL and key-value databases in
+      * the payload of the client. A client registered through POST /register
+      * (dynamic-client-registration) has it as tls_client_auth_san_dns in
+--- a/features/mtls/subject.ts
++++ b/features/mtls/subject.ts
+@@ -7,9 +7,8 @@
+  * expect in the certificate, as a subject alternative name (RFC 8705 §2.1.2):
+  * tls_client_auth_san_dns, tls_client_auth_san_uri, tls_client_auth_san_ip or
+  * tls_client_auth_san_email (tlsClientAuthSanDns … of RegisteredClient,
+- * config.ts). The subject distinguished name (tls_client_auth_subject_dn) is
+- * not supported: a client that registered only that authenticates with no
+- * certificate.
++ * config.ts). A static client may instead register a subject DN for a
++ * terminator that provides a verified DN.
+  *
+  * The method relies on a validated certificate chain. The OP validates none:
+  * it compares the subject only when the reader of the certificate says the
+@@ -46,7 +45,8 @@
+  * 提示された証明書が、`tls_client_auth` のクライアントの登録した主体を持つかどうかを返す。
+  *
+  * 次の順に確かめ、どれかに当たれば `false` を返す。
+- * - 証明書の `chainVerified` が `true` でない。この方式は検証済みのチェーンに頼るので（RFC 8705 §2.1）、TLS 終端がチェーンを検証したと伝えられた証明書だけを比べる。`certificatePolicy.trustVerifiedClientCert` は既定で `false` である
++ * - TLS 終端が証明書を検証済みと伝えていない（RFC 8705 §2.1）
++ * - 静的登録の主体 DN があれば、SAN と併用していないことと検証済み DN との完全一致で判定する。以下は SAN の場合
+  * - クライアントが主体をちょうど一つ登録していない（{@link registeredCertificateSubjectOf}）
+  * - 証明書の値が証明書そのもの（`der`）を持たない。SAN を読めない
+  * - 証明書の SAN に、登録した主体と同じ項目が無い（{@link matchesRegisteredSubject}）
+@@ -56,6 +56,13 @@
+  */
+ export function presentsRegisteredSubject(client: TokenClientInfo, certificate: ClientCertificate): boolean {
+   if (certificate.chainVerified !== true) return false;
++  const registered = client as RegisteredClient;
++  const dn = registered.tlsClientAuthSubjectDn;
++  if (dn !== undefined) {
++    const metadata = (client as { registrationMetadata?: Record<string, unknown> }).registrationMetadata;
++    if (CERTIFICATE_SUBJECT_METADATA.some(item => registered[item.member] != null || metadata?.[item.metadata] != null)) return false;
++    return typeof dn === 'string' && dn !== '' && dn === certificate.subjectDn;
++  }
+   const subject = registeredCertificateSubjectOf(client);
+   if (subject === undefined || certificate.der === undefined) return false;
+   return matchesRegisteredSubject(subject, readSubjectAlternativeNames(certificate.der));
+--- a/features/mtls/feature.ts
++++ b/features/mtls/feature.ts
+@@ -34,7 +34,7 @@
+  * Client-Cert header says false, so as generated tls_client_auth
+  * authenticates no client: change readClientCertificate() (certificate.ts)
+  * for a terminator that validates the chain. The subject distinguished name
+- * (tls_client_auth_subject_dn) is not supported.
++ * is available to static clients when Cloudflare provides a verified DN.
+  * The token endpoint binds the access tokens of a client registered with
+  * tlsClientCertificateBoundAccessTokens
+  * (tls_client_certificate_bound_access_tokens, ./config.ts) to the client

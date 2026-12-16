@@ -1,0 +1,100 @@
+--- a/db/schema.sql
++++ b/db/schema.sql
+@@ -365,3 +365,13 @@
+   grant_id  TEXT NOT NULL,
+   PRIMARY KEY (subject, client_id, grant_id)
+ );
++
++-- Optional features share this store. purge_after is a Unix timestamp in seconds.
++CREATE TABLE IF NOT EXISTS feature_records (
++  feature TEXT NOT NULL,
++  id TEXT NOT NULL,
++  payload TEXT NOT NULL,
++  purge_after BIGINT,
++  PRIMARY KEY (feature, id)
++);
++CREATE INDEX IF NOT EXISTS feature_records_purge_idx ON feature_records (feature, purge_after);
+--- a/db/schema.ts
++++ b/db/schema.ts
+@@ -370,4 +370,14 @@
+   grant_id  TEXT NOT NULL,
+   PRIMARY KEY (subject, client_id, grant_id)
+ );
++
++-- Optional features share this store. purge_after is a Unix timestamp in seconds.
++CREATE TABLE IF NOT EXISTS feature_records (
++  feature TEXT NOT NULL,
++  id TEXT NOT NULL,
++  payload TEXT NOT NULL,
++  purge_after BIGINT,
++  PRIMARY KEY (feature, id)
++);
++CREATE INDEX IF NOT EXISTS feature_records_purge_idx ON feature_records (feature, purge_after);
+ `;
+--- a/db/stores.ts
++++ b/db/stores.ts
+@@ -672,6 +672,41 @@
+   };
+
+   return {
++    featureRecords: {
++      async insert(feature, id, payload, purgeAfter) {
++        if (purgeAfter !== undefined) {
++          await db.run({
++            sql: 'DELETE FROM feature_records WHERE feature = ? AND purge_after <= ?',
++            params: [feature, nowSeconds()],
++          });
++        }
++        await db.run({
++          sql: 'INSERT INTO feature_records (feature, id, payload, purge_after) VALUES (?, ?, ?, ?)',
++          params: [feature, id, payload, purgeAfter ?? null],
++        });
++      },
++      async read(feature, id) {
++        const [row] = await db.all<{ payload: string }>({
++          sql: 'SELECT payload FROM feature_records WHERE feature = ? AND id = ?',
++          params: [feature, id],
++        });
++        return row?.payload;
++      },
++      async take(feature, id) {
++        const [row] = await db.all<{ payload: string }>({
++          sql: 'DELETE FROM feature_records WHERE feature = ? AND id = ? RETURNING payload',
++          params: [feature, id],
++        });
++        return row?.payload;
++      },
++      async count(feature) {
++        const [row] = await db.all<{ total: number | string }>({
++          sql: 'SELECT COUNT(*) AS total FROM feature_records WHERE feature = ?',
++          params: [feature],
++        });
++        return Number(row?.total ?? 0);
++      },
++    },
+     transactionStore,
+     authCodeStore,
+     accessTokenStore,
+--- a/store.ts
++++ b/store.ts
+@@ -305,6 +305,8 @@
+ }
+
+ export interface ProviderStores {
++  /** Durable JSON records for optional features. A missing store selects their in-memory defaults. */
++  featureRecords?: FeatureRecords;
+   transactionStore: TransactionStorage;
+   authCodeStore: AuthorizationCodeStorage;
+   accessTokenStore: AccessTokenStorage;
+@@ -316,3 +318,11 @@
+   upstreamLoginStore: UpstreamLoginStorage;
+   clientAssertionJtiStore: ClientAssertionJtiStorage;
+ }
++
++/** Feature-scoped records. A take must read and delete in one operation. */
++export interface FeatureRecords {
++  insert(feature: string, id: string, payload: string, purgeAfter?: number): Promise<void>;
++  read(feature: string, id: string): Promise<string | undefined>;
++  take(feature: string, id: string): Promise<string | undefined>;
++  count(feature: string): Promise<number>;
++}

@@ -1,5 +1,5 @@
 /**
- * Tears down what pnpm run deploy set up.
+ * Tears down what pnpm run deploy:basic set up.
  *
  *   pnpm run destroy          Cloudflare: Worker (with its secrets) -> D1
  *   pnpm run destroy --local  The local development state (.wrangler/state)
@@ -20,7 +20,7 @@ import { ROOT_DIR, parseJson, setAccountId, wrangler, wranglerOrFail } from './l
 
 const HELP = `使い方: pnpm run destroy [オプション]
 
-  pnpm run deploy で作成した Cloudflare 上のリソースを削除します。
+  pnpm run deploy:basic で作成した Cloudflare 上のリソースを削除します。
 
     1. Workers（OP 本体。Worker シークレット ${SIGNING_KEY_SECRET} も一緒に消える）
     2. D1 データベース（クライアント・ユーザー・トークンなどすべてのデータ）

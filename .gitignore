@@ -38,3 +38,6 @@ lerna-debug.log*
 
 # misc
 .DS_Store
+
+# CLI output recreated at install time from the pinned npm package
+generated/

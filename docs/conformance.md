@@ -1,0 +1,32 @@
+# OpenID Conformance Suite のローカル試験記録
+
+[実行したモジュールの一覧](conformance.csv) は公式スイート 5.3.5 のローカル実行ログから、プラン、variant、モジュール、バージョンと結果を抜き出したもの。秘密鍵、トークン、アカウント情報、試験用 URL は含まない。同じプラン・variant とモジュール・variant で再試験したものは最後の結果を掲載した。
+
+| Worker | スイートが受理したプラン数 | 確認したモジュールと variant の組み合わせ | PASSED |
+|---|---:|---:|---:|
+| oidc | 13 | 77 | 77 |
+| logout | 24 | 49 | 49 |
+| sp | 12 | 69 | 69 |
+| jar | 8 | 19 | 19 |
+| jarm | 8 | 16 | 16 |
+| both | 8 | 44 | 44 |
+| 合計 | 73 | 274 | 274 |
+
+## 確認した範囲
+
+73 プランすべてで代表的なモジュールを実行した。異なるモジュール名は 115 種類。FAPI は全 36 プランで Discovery と正常系を実行し、クライアントアサーション、DPoP、JAR、PKCE、トークンの束縛、認可コードの失効・再利用、認可拒否、完了前の PAR 再表示なども選んで実行した。Logout は各フローの全 6 response type で確認した。
+
+初回の Back-Channel Logout の 6 件では、スイート側 nginx からスイート本体へ TLS バージョンと暗号スイートを伝えるヘッダーが不足していた。公式の nginx 設定に合わせて再実行し、6 件とも PASSED になった。
+
+73 プランに適用されるモジュールは、プランごとの重複を含めて計 2,228 件。全モジュールの総当たり、画面の証跡提出、公開された Cloudflare 環境での試験、OpenID Foundation による審査は実施していない。CSV は認定済みであることを示す資料には使えない。
+
+## 実行条件
+
+- [公式スイート](https://gitlab.com/openid/conformance-suite) の Docker イメージ `registry.gitlab.com/openid/conformance-suite@sha256:56db4418e636324ae2f1d3524883fa6b2de1a6d1466b56b7589e93696d46f5ef` をローカルの開発モードで起動。公式 `scripts/run-test-plan.py` はコミット `2757ef4742a67b8458e0742adda70242fd57fb6d` を使用した。
+- `scripts/lib/plans.ts` と同じ関数でローカルの issuer とスイートのコールバックを設定し、`/api/plan` が返した対象モジュールから選んだ。試験用コピーだけにブラウザのログイン・同意操作を追加した。認可拒否には別ユーザーを使用した。
+- 生成した各 Worker を独立した Node.js 24 プロセスで起動した。D1 の代わりに同じマイグレーションと登録 SQL を適用した SQLite を使用した。試験用の CA と nginx でクライアント証明書を検証し、その結果を試験環境でのみ `request.cf.tlsClientAuth` 形式に変換した。デプロイ対象にこの変換処理は含まれない。
+- 別途 Wrangler のローカル D1 にマイグレーションを適用し、workerd で Discovery、公開 JWKS、動的登録と登録後の認可リクエストを確認した。
+
+## デプロイ先での実行
+
+[README](../README.md) の手順でデプロイし、`.deploy/plans/<worker>/index.json` で対象のプランと variant を選ぶ。`file` が示す JSON を同じプランで読み込む。公式 runner を利用する場合、`runner` の文字列と設定ファイルのパスが引数に対応する。ブラウザ操作や画像提出が求められたら、スイートの表示に従って操作する。ローカルのエクスポート ZIP には認証情報が入り得るため、公開リポジトリに追加しない。

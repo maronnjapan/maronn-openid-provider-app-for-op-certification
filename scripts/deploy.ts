@@ -1,7 +1,7 @@
 /**
  * Sets up and deploys the OpenID Provider in one run.
  *
- *   pnpm run deploy         Cloudflare: D1 -> migrations -> deploy (with the signing key) -> seed
+ *   pnpm run deploy:basic         Cloudflare: D1 -> migrations -> deploy (with the signing key) -> seed
  *   pnpm run setup:local    The same for local development (wrangler dev), without deploying
  *
  * Every step checks what already exists, so the script can be run again at any
@@ -25,7 +25,7 @@ import {
   wranglerStreaming,
 } from './lib/wrangler.js';
 
-const HELP = `使い方: pnpm run deploy [オプション]
+const HELP = `使い方: pnpm run deploy:basic [オプション]
 
   OpenID Foundation の認定テスト（Basic OP / Config OP、静的クライアント）を
   受けるための OP を、Cloudflare 上のリソース作成からデプロイ、シーダーの投入まで順に用意します。

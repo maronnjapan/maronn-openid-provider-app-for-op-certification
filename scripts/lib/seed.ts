@@ -7,17 +7,17 @@
  *   email, address, phone) find a value for each claim they ask for.
  *
  * The rows are written by the generated registerClient() / registerUser()
- * (src/oidc-provider/db), so they are exactly what the OP reads. Their
+ * (generated/oidc/db), so they are exactly what the OP reads. Their
  * statements are collected here and run with wrangler d1 execute.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { UserClaims } from '@maronn-openid-connect/core';
-import type { RegisteredClient } from '../../src/oidc-provider/config.js';
-import { registerClient } from '../../src/oidc-provider/db/clients.js';
-import type { SqlDatabase, SqlStatement, SqlValue } from '../../src/oidc-provider/db/database.js';
-import { registerUser } from '../../src/oidc-provider/db/users.js';
+import type { RegisteredClient } from '../../generated/oidc/config.js';
+import { registerClient } from '../../generated/oidc/db/clients.js';
+import type { SqlDatabase, SqlStatement, SqlValue } from '../../generated/oidc/db/database.js';
+import { registerUser } from '../../generated/oidc/db/users.js';
 import { parseJson, wranglerOrFail } from './wrangler.js';
 
 export interface SeedTarget {
@@ -51,7 +51,7 @@ export const SEED_CLIENTS: readonly SeedClient[] = [
 const GRANT_TYPES = ['authorization_code', 'refresh_token'];
 
 /** The claims of the test user, besides sub. */
-function testUserClaims(sub: string): UserClaims {
+export function testUserClaims(sub: string): UserClaims {
   return {
     sub,
     name: 'Test User',
@@ -133,7 +133,7 @@ function inline(statement: SqlStatement): string {
  * A SqlDatabase that only collects the statements registerClient() and
  * registerUser() run. Both only write, so reading is not supported.
  */
-function createStatementRecorder(): { db: SqlDatabase; statements: string[] } {
+export function createStatementRecorder(): { db: SqlDatabase; statements: string[] } {
   const statements: string[] = [];
   return {
     statements,
@@ -191,13 +191,13 @@ export async function seed(target: SeedTarget, inputs: SeedInputs, options: Seed
   const clientSecrets = new Map<string, string>();
 
   for (const client of SEED_CLIENTS) {
-    const registered: RegisteredClient & { name: string } = {
+    const registered: RegisteredClient = {
       clientId: client.id,
-      name: client.name,
+      clientName: client.name,
       clientType: 'confidential',
       redirectUris: inputs.redirectUris,
       grantTypes: GRANT_TYPES,
-      tokenEndpointAuthMethod: client.authMethod,
+      tokenEndpointAuthMethods: [client.authMethod],
     };
     const existingHash = existingHashes.get(client.id);
     if (existingHash && !options.rotateClientSecrets) {

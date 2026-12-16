@@ -1,112 +1,94 @@
-# maronn-openid-provider-app-for-op-certification
+# Cloudflare Workers で動かす OpenID Provider 認定試験用アプリ
 
-OpenID Foundation の認定テスト（OpenID Connect Core の Basic OP / Config OP、静的クライアント）を受けるための OpenID Provider（OP）。Cloudflare Workers 上で動く。
+[OpenID Providers & Profiles](https://openid.net/certification/certified-openid-providers-profiles/) の 3rd Party-Init OP を除く 6 項目、[Logout Profiles](https://openid.net/certification/certified-openid-providers-for-logout-profiles/) の 4 項目、[FAPI 2.0 Security Profile Final / Message Signing Final](https://openid.net/certification/certified-fapi-2-0-op-security-profile-final-message-signing-final/) の 11 項目を対象とする。認定表の項目と試験プランは一対一ではなく、同一の OP 設定で受けられるプランは一つの Worker にまとめた。
 
-OP のコード（`src/oidc-provider/`）は `@maronn-openid-connect/cli` で生成した。
+| Worker | 試験対象 | 生成するプラン数 |
+|---|---|---:|
+| `oidc` | Basic、Implicit、Hybrid、Config、Dynamic、Form Post | 13 |
+| `logout` | RP-Initiated、Session Management、Front-Channel、Back-Channel | 24 |
+| `sp` | FAPI 2.0 Security Profile、OpenID Connect、Client Credentials | 12 |
+| `jar` | Message Signing の JAR | 8 |
+| `jarm` | Message Signing の JARM | 8 |
+| `both` | Message Signing の JAR と JARM の併用 | 8 |
 
-```txt
-pnpm exec maronn-oidc generate hono --db sql --disable pkce -o src/oidc-provider
-```
-
-手で書いたのは、Cloudflare への配線（`src/app.ts`、`src/keys/signing-key.ts`）と、D1 への接続（`src/oidc-provider/db/instance.ts`）だけ。
-
-| 用途 | Cloudflare のリソース |
-|---|---|
-| クライアント・ユーザー・認可トランザクション・認可コード・トークン・セッション・同意 | D1 |
-| 署名鍵（RS256 の秘密 JWK） | Worker シークレット `SIGNING_KEY` |
-
-ログインは OP のログインフォーム（ユーザー名とパスワード）で行う。
-
-## 認定テスト向けの設定
-
-`src/app.ts` で、生成コードの既定値から次の 2 点を変えている。
-
-- **PKCE は任意**（`allowNonPkceAuthorizationCodeFlow: true`）。confidential クライアントは `code_challenge` を付けずに認可コードフローを完了できる。`code_challenge` を付けた場合は、その値を検証したうえで、トークンエンドポイントで一致する `code_verifier` を必須にする。public クライアントが PKCE を省略した場合と、PKCE パラメータの形式が不正な場合は拒否する。
-- **署名なし（`alg: none`）の Request Object を受け付ける**（`allowUnsignedRequestObject: true`）。Discovery の `request_object_signing_alg_values_supported` に `none` が入るので、Basic OP プランの Request Object 系テストが skip されずに実行される。
-
-`/authorize` は `acr_values`（と `claims` の `id_token.acr.values`）を受け付ける。`acrResolver` は渡していないので、要求された値のうち先頭の値を、ID トークン・アクセストークン・イントロスペクションの `acr` に載せる（生成コードの既定の動作）。要求が無ければ `acr` は載せない。
+- Dynamic と各 Logout プランは `code`、`id_token`、`id_token token`、`code id_token`、`code token`、`code id_token token` に対応。Form Post は Basic、Implicit、Hybrid の 3 プランを使う。
+- FAPI では認証方式の `tls_client_auth` / `private_key_jwt` とトークンの束縛方式の mTLS / DPoP を独立に選び、各組み合わせで OpenID Connect と OAuth を用意する。Client Credentials は OAuth の 4 通り。全 73 プランの定義は [plans.ts](scripts/lib/plans.ts) にある。
+- 認定試験専用。動的登録を公開し、通常の OIDC と Logout で confidential client の PKCE 省略を許可する。OIDC では署名なし Request Object も許可する。実利用者の情報や業務用クライアントを登録しない。
 
 ## デプロイ
 
-```txt
-pnpm install
+既に Cloudflare 上で有効な DNS ゾーンを一つ選べる **API トークン** を使う。Global API Key とメールアドレスの組み合わせは使わない。アカウント ID、ゾーン ID、D1 ID、署名鍵、クライアント証明書、テスト用パスワードの手入力は不要。
+
+| 範囲 | トークンに必要なアクセス |
+|---|---|
+| 対象アカウント | Workers Scripts の編集、D1 の編集 |
+| 対象ゾーン | Zone の読み取り、DNS と Workers Routes の編集、SSL and Certificates の編集（クライアント証明書発行、管理 CA とホストの関連付け、ホスト別 TLS 設定）、Zone Settings の読み取り |
+
+ゾーンの契約に Workers カスタムドメイン、D1、Cloudflare 管理 CA の mTLS が必要。6 Workers、6 D1、10 ホスト名、初回 30 枚のクライアント証明書を使用する。FAPI 用ホストには TLS 1.2 以上と許可した ECDHE + AES-GCM 暗号スイートを設定する。ホスト単位の設定には Advanced Certificate Manager が必要。ゾーンの既存設定で要件を満たす場合も利用できる。条件を満たせない場合は停止し、ゾーン全体の TLS 設定や契約は変更しない。サービスの利用には料金が発生し得る。
+
+### GitHub Actions
+
+リポジトリの Actions secret に `CLOUDFLARE_API_TOKEN` を登録する。[ワークフロー](.github/workflows/cloudflare.yml) は既定ブランチが `main` の場合、そのブランチへの push で検証とデプロイを行う。既定ブランチから Run workflow の `deploy` でも実行できる。PR およびトークン未設定の push では生成、型検査、テスト、6 Worker の Wrangler ドライランまでを行う。
+
+### ローカルから同じ全構成をデプロイ
+
+Node.js 24、pnpm 11.25.0、OpenSSL を使う。トークンはあらかじめ環境変数に渡す。以下は対話入力を要求しない。
+
+```sh
+pnpm install --frozen-lockfile
 pnpm run deploy
 ```
 
-`pnpm run deploy` は、リソースの作成からデプロイ、シーダーの投入までを順に行う（`pnpm deploy` は pnpm 組み込みの別コマンドなので `run` を付ける）。
+[scripts/cloudflare.ts](scripts/cloudflare.ts) がゾーンを検索し、各 Worker について次の処理を行う。
 
-1. Cloudflare へのログイン確認（未ログインなら `wrangler login` を起動）
-2. 設定値の入力（公開 URL、認定テストスイートの URL、テストプランの alias、テストユーザー名）
-3. D1 の作成（既存のものは再利用）
-4. D1 マイグレーションの適用
-5. Workers のデプロイ。初回は署名鍵を作り、Worker シークレット `SIGNING_KEY` として同じデプロイで登録する
-6. シーダーの投入（テスト用クライアント 3 つとテストユーザー）
+1. ゾーン ID から決定した名前で D1 を作成または再利用し、未適用のマイグレーションを実行する。
+2. 鍵や試験アカウントを作成または復元する。mTLS を使うクライアントは鍵と CSR を生成し、Cloudflare の API で署名してもらう。残存期間が 7 日を切った証明書はデプロイ時に更新する。
+3. CLI の `registerClient` / `registerUser` で初期データを作り、D1 へ登録する。署名鍵と FAPI 用の DPoP nonce 秘密値は Worker Secrets に設定する。
+4. `maronn-<worker>-<ゾーン ID のハッシュ先頭 8 桁>.<ゾーン名>` に公開する。FAPI の 4 Worker は `mtls-` を先頭に付けた別名も作り、管理 CA に関連付ける。既存の別ホストの関連付けは維持する。workers.dev とプレビュー URL は無効にする。
+5. Discovery の issuer と JWKS の署名鍵を確認する。全 FAPI ホストの mTLS 別名でイントロスペクションを呼び、登録済み証明書で成功し、別のクライアントの証明書で拒否されることを確かめる。`sp` では Client Credentials のトークンを取得し、`/accounts` が発行時と同じ証明書だけを受け付けることも確認する。伝播待ちがタイムアウトした場合は同じコマンドで再実行できる。
 
-最後に、テストプランにそのまま貼り付けられる設定（JSON。`server_metadata` の `discovery` 用と `static` 用の 2 つ）と、テストユーザーのユーザー名・パスワードを表示する。
-client_secret とパスワードはハッシュだけを保存するため、表示されるのは発行したときの 1 回だけ。
-控え忘れたら `pnpm run deploy --rotate-client-secret` / `--reset-user-password` で再発行する。
+| 任意の設定 | 用途 |
+|---|---|
+| `CLOUDFLARE_ZONE` | トークンから複数の有効ゾーンが見えるときに使う DNS ゾーン名。Actions では variable に設定する。 |
+| `CONFORMANCE_SUITE_URL` | 既定は `https://www.certification.openid.net`。別の試験環境を使う場合は末尾のスラッシュを含まない HTTPS オリジンを指定する。変更時は再デプロイする。Actions では variable に設定する。 |
+| `OP_STATE_KEY` | 初回からトークンとは別に暗号化鍵を管理するときの十分に長いランダム値。Actions では secret に設定する。 |
 
-何度実行してもよい。コードの再デプロイ、マイグレーションの追加、設定値の変更はすべて同じコマンドで行う。
-前回の入力は `.deploy/state.json` に、解決したリソース ID は `wrangler.deploy.jsonc` に保存される（どちらも gitignore 済み）。
-入力を省略するための環境変数は `pnpm run deploy --help` を参照。
+### 鍵と試験データ
 
-### 登録されるもの
+新しい CI ランナーでも鍵やクライアントを再利用できるように、各 D1 の `certification_state` に復元用データを暗号化して保存する。HKDF-SHA-256 と AES-256-GCM を使い、アカウント、ゾーン、Worker ごとに鍵を分ける。既定の鍵素材は API トークン。トークンは Worker へ渡さない。**トークンを更新するときは、以前の鍵素材を保持すること。** 初回がトークンのみなら、新しいトークンとともに初回のトークン文字列を `OP_STATE_KEY` に設定すると復元できる。鍵素材を失うと復元できない。別の CI やローカルから同じゾーンへ同時にデプロイしない。
 
-| テストプランの設定キー | client_id | クライアント認証 |
-|---|---|---|
-| `client` | `conformance-client` | `client_secret_basic` |
-| `client2` | `conformance-client2` | `client_secret_basic` |
-| `client_secret_post` | `conformance-client-secret-post` | `client_secret_post` |
+## Conformance Suite で使う
 
-3 つとも confidential クライアントで、grant type は `authorization_code` と `refresh_token`。
-リダイレクト URI は、入力した alias ごとに `<スイートの URL>/test/a/<alias>/callback` を登録する。
+ローカルのデプロイ時は `.deploy/plans/` に設定が生成される。CI でデプロイした場合は同じトークンと任意設定を環境変数に渡し、インストール後に次を実行するとリモートの設定を変更せずに再取得できる。
 
-テストユーザー（既定のユーザー名は `test-user`）には、`profile` / `email` / `address` / `phone` の各スコープで返す標準クレームをすべて持たせている（`scripts/lib/seed.ts`）。
-
-## 認定テストの実行
-
-1. 認定テストスイート（https://www.certification.openid.net/ ）で「Create a new test plan」を開く。
-2. テストプランを選ぶ。
-   - Basic OP: `OpenID Connect Core: Basic Certification Profile Authorization server test`
-   - Config OP: `OpenID Connect Core: Config Certification Profile Authorization server test`
-3. Variant は `client_registration: static_client` を選ぶ。`server_metadata` は Config OP なら `discovery`、Basic OP なら `discovery` と `static` のどちらでもよい。
-4. 「JSON」タブに、`pnpm run deploy` が表示した設定のうち、選んだ `server_metadata` 用のものを貼り付ける。`discovery` 用は `server.discoveryUrl` だけを、`static` 用は `server.issuer` / `jwks_uri` / `authorization_endpoint` / `token_endpoint` / `userinfo_endpoint` を持つ（スイートは両方を混ぜた設定を拒否する）。`alias` はデプロイ時に入力した値と同じにする（リダイレクト URI が一致しないとテストが失敗する）。
-5. テストを順に実行する。ブラウザで OP のログイン画面が開いたらテストユーザーでログインし、同意画面で Approve を押す。
-
-## ローカル開発
-
-```txt
-pnpm run setup:local
-pnpm dev
+```sh
+pnpm run plans
 ```
 
-`setup:local` は同じ手順を wrangler のローカル状態（`.wrangler/state`）に対して行い、署名鍵を `.dev.vars` に書き出す。
-OP は `http://localhost:8787` で動く。公開の認定テストスイートからは届かないので、ローカルでは手元のクライアントで動作を確かめる。
+各 Worker のディレクトリには次のファイルがある。
 
-## 生成コードの更新
+- `index.json` にプラン名、variant、公式 runner 用の引数 `runner` と設定ファイル名 `file` を収録。
+- `<alias>.json` は該当プランに読み込む設定。コールバックとログアウト URL は alias を含めて登録済みなので変更しない。
+- `users.json` に `test-user` と認可拒否用の `deny-user` のパスワードを収録。拒否試験では未同意の `deny-user` でログインし、Deny を選ぶ。
 
-CLI で生成し直すときは、上の `generate` コマンドに `--force` を付けて実行する。`src/oidc-provider/db/instance.ts` は CLI が上書きしない。
-`src/oidc-provider/db/schema.sql` が変わった場合は、その差分を `migrations/` に新しいマイグレーションとして追加する（`migrations/0001_init.sql` は最初の `schema.sql` の写し）。
+設定には試験クライアントの秘密鍵やシークレットが入る。`.deploy/` は Git の管理対象外で、CI が公開する artifact にも含めない。試験環境の指定以外の場所にアップロードしない。
 
-## 削除
+Dynamic OP の `oidcc-server-rotate-keys` が鍵の切り替えを要求したら、Actions の `rotate-oidc-key` または `pnpm run deploy --rotate-oidc-key` を実行する。新しい鍵で署名し、前の公開鍵は JWKS に残す。FAPI で認可完了前の PAR 再表示を確かめるときは、1 回目はログインせずに 2 回目で認可する。再ログイン画面、エラー画面、ログアウト確認画面などの提出はスイートの指示に従う。認定申請と審査は別途必要になる。
 
-```txt
-pnpm run destroy
-```
+## 実装と検証
 
-`pnpm run deploy` で作成したリソースを削除する（Worker 名の入力で確認する）。
+- npm の `@maronn-openid-connect/cli@0.22.0` と `@maronn-openid-connect/core@0.14.0` を固定した。[generate.ts](scripts/generate.ts) が `postinstall` で Hono の SQL 版を [プロファイル別のオプション](scripts/lib/profiles.ts) で生成する。生成物は `generated/` 以下にあり、再生成で置き換わる。
+- [maronn-openid-connect の PR #322](https://github.com/maronnjapan/maronn-openid-connect/pull/322) の未公開の変更は [pnpm のパッチ](patches/maronn-cli-0.22.0.patch) として npm 版 CLI の Hono テンプレートにも適用する。変更内容は SQL での PAR と Dynamic 登録の永続化、Workers の TLS 情報、Workers の型との互換性。次の CLI 更新時に取り込み済みの差分を外す。
+- [Workers の起動コード](workers/) は D1、署名鍵、issuer、プロファイルの設定を生成物につなぐ。FAPI 用の試験リソース `GET /accounts` は生成されたトークンストアと DPoP、証明書束縛の検査を使う。
+- mTLS の TLS 終端、証明書チェーンと失効の検証は Cloudflare に任せる。`certificatePolicy.source = 'cloudflare'` により `request.cf.tlsClientAuth` の提示・検証成功・未失効のフラグがそろった場合だけ、検証済みの主体 DN と SHA-256 指紋を扱う。OP では登録したクライアントとの対応とアクセストークンの束縛を確認する。外部の `Client-Cert` や転送ヘッダーを信頼しない。プロビジョニングで OpenSSL を使うのは鍵と CSR の作成、発行された主体 DN の読み取りに限る。
 
-1. Workers（Worker シークレット `SIGNING_KEY` も一緒に消える）
-2. D1 データベース
-3. `wrangler.deploy.jsonc`
-
-D1 のデータ（クライアント・ユーザー・トークン）も消え、元に戻せない。
-途中で失敗しても残りの手順は続行し、再実行すれば削除済みのものはスキップされる。
-`.deploy/state.json`（前回の入力値）は再デプロイ用に残す。非対話環境では `--yes` を付ける。
-`pnpm run destroy --local` はローカル開発の状態（`.wrangler/state`）を削除する。
-
-## 型チェック
-
-```txt
+```sh
+pnpm run generate
 pnpm run typecheck
+pnpm test
+pnpm run deploy --dry-run
 ```
+
+`--dry-run` はクラウドの認証情報を必要とせず、仮のホスト名と秘密値で各バンドルを検証する。ローカルで単体の OIDC Worker を起動する場合は `pnpm run setup:local` の後に `pnpm run dev` を実行する。従来の単体用 `pnpm run deploy:basic` と `pnpm run destroy` は `wrangler.jsonc` の構成専用で、上記の 6 Worker は対象外。
+
+[公式スイートによるローカル試験記録](docs/conformance.md) には実行環境、確認したモジュール、未確認の範囲を記載した。

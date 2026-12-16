@@ -77,7 +77,7 @@ export function readProject(): Project {
   };
 }
 
-/** What pnpm run deploy resolved, or null when wrangler.deploy.jsonc does not exist. */
+/** What pnpm run deploy:basic resolved, or null when wrangler.deploy.jsonc does not exist. */
 export function readDeployConfig(): WranglerConfig | null {
   let text: string;
   try {

@@ -13,5 +13,5 @@
     "types": ["./worker-configuration.d.ts", "node"],
     "noEmit": true
   },
-  "include": ["src", "scripts"]
+  "include": ["src", "scripts", "generated", "tests"]
 }

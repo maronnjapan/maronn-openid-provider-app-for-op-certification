@@ -3,21 +3,27 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "tsx scripts/deploy.ts",
+    "deploy": "tsx scripts/cloudflare.ts",
     "setup:local": "tsx scripts/deploy.ts --local",
     "destroy": "tsx scripts/destroy.ts",
     "cf-typegen": "wrangler types --env-interface CloudflareBindings --strict-vars=false",
-    "typecheck": "pnpm run cf-typegen && tsc --noEmit"
+    "typecheck": "pnpm run cf-typegen && tsc --noEmit",
+    "generate": "tsx scripts/generate.ts",
+    "postinstall": "pnpm run generate",
+    "deploy:basic": "tsx scripts/deploy.ts",
+    "plans": "tsx scripts/cloudflare.ts --plans",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
-    "@maronn-openid-connect/core": "^0.8.0",
-    "hono": "^4.13.13"
+    "@maronn-openid-connect/core": "0.14.0",
+    "hono": "^5.0.1"
   },
   "devDependencies": {
-    "@maronn-openid-connect/cli": "^0.13.0",
+    "@maronn-openid-connect/cli": "0.22.0",
     "@types/node": "^26.6.4",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "wrangler": "^4.110.0"
-  }
+  },
+  "packageManager": "pnpm@11.25.0"
 }

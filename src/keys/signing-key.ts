@@ -1,13 +1,4 @@
-/**
- * The signing key of the OP: one RS256 private JWK held in the SIGNING_KEY
- * Worker secret (scripts/lib/keys.ts generates it).
- *
- * The generated provider publishes the public part of every key this provider
- * returns at the JWKS endpoint, so nothing else has to be stored. There is no
- * rotation: the certification tests the OP is built for (Basic OP / Config OP)
- * do not rotate keys, and replacing the secret takes effect with the next
- * deployment version.
- */
+/** SIGNING_KEY contains a private JWK or an ordered key set, active key first. */
 import {
   extractAlgorithmParamsFromJwk,
   type SigningKey,
@@ -27,11 +18,7 @@ function toPublicJwk(jwk: PrivateJwk): SigningKey['publicJwk'] {
   return publicJwk as SigningKey['publicJwk'];
 }
 
-async function importSigningKey(secret: string | undefined): Promise<SigningKey> {
-  if (!secret) {
-    throw new Error('SIGNING_KEY is not set');
-  }
-  const jwk = JSON.parse(secret) as PrivateJwk;
+async function importSigningKey(jwk: PrivateJwk): Promise<SigningKey> {
   if (typeof jwk.kid !== 'string' || jwk.kid === '') {
     throw new Error('SIGNING_KEY must have a kid');
   }
@@ -54,11 +41,15 @@ async function importSigningKey(secret: string | undefined): Promise<SigningKey>
  * belongs to the request that created it).
  */
 export function createSigningKeyProvider(secret: string | undefined): SigningKeyProvider {
-  let imported: SigningKey | undefined;
+  let imported: SigningKey[] | undefined;
   return {
     async getSigningKeys() {
-      imported ??= await importSigningKey(secret);
-      return [imported];
+      if (!secret) throw new Error('SIGNING_KEY is not set');
+      if (!imported) {
+        const value = JSON.parse(secret);
+        imported = await Promise.all((Array.isArray(value) ? value : [value]).map(importSigningKey));
+      }
+      return imported;
     },
   };
 }

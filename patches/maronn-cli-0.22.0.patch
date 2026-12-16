@@ -1,0 +1,545 @@
+diff --git a/templates/hono/oidc-provider/db/sql/schema.sql b/templates/hono/oidc-provider/db/sql/schema.sql
+index 3aac9717..6a80733f 100644
+--- a/templates/hono/oidc-provider/db/sql/schema.sql
++++ b/templates/hono/oidc-provider/db/sql/schema.sql
+@@ -365,3 +365,13 @@ CREATE TABLE IF NOT EXISTS consent_grants (
+   grant_id  TEXT NOT NULL,
+   PRIMARY KEY (subject, client_id, grant_id)
+ );
++
++-- Optional features share this store. purge_after is a Unix timestamp in seconds.
++CREATE TABLE IF NOT EXISTS feature_records (
++  feature TEXT NOT NULL,
++  id TEXT NOT NULL,
++  payload TEXT NOT NULL,
++  purge_after BIGINT,
++  PRIMARY KEY (feature, id)
++);
++CREATE INDEX IF NOT EXISTS feature_records_purge_idx ON feature_records (feature, purge_after);
+diff --git a/templates/hono/oidc-provider/db/sql/schema.ts b/templates/hono/oidc-provider/db/sql/schema.ts
+index 087fc181..4a06df70 100644
+--- a/templates/hono/oidc-provider/db/sql/schema.ts
++++ b/templates/hono/oidc-provider/db/sql/schema.ts
+@@ -370,4 +370,14 @@ CREATE TABLE IF NOT EXISTS consent_grants (
+   grant_id  TEXT NOT NULL,
+   PRIMARY KEY (subject, client_id, grant_id)
+ );
++
++-- Optional features share this store. purge_after is a Unix timestamp in seconds.
++CREATE TABLE IF NOT EXISTS feature_records (
++  feature TEXT NOT NULL,
++  id TEXT NOT NULL,
++  payload TEXT NOT NULL,
++  purge_after BIGINT,
++  PRIMARY KEY (feature, id)
++);
++CREATE INDEX IF NOT EXISTS feature_records_purge_idx ON feature_records (feature, purge_after);
+ `;
+diff --git a/templates/hono/oidc-provider/db/sql/stores.ts b/templates/hono/oidc-provider/db/sql/stores.ts
+index 924f60ae..26a562f3 100644
+--- a/templates/hono/oidc-provider/db/sql/stores.ts
++++ b/templates/hono/oidc-provider/db/sql/stores.ts
+@@ -672,6 +672,41 @@ export function createProviderStores(db: SqlDatabase): ProviderStores {
+   };
+ 
+   return {
++    featureRecords: {
++      async insert(feature, id, payload, purgeAfter) {
++        if (purgeAfter !== undefined) {
++          await db.run({
++            sql: 'DELETE FROM feature_records WHERE feature = ? AND purge_after <= ?',
++            params: [feature, nowSeconds()],
++          });
++        }
++        await db.run({
++          sql: 'INSERT INTO feature_records (feature, id, payload, purge_after) VALUES (?, ?, ?, ?)',
++          params: [feature, id, payload, purgeAfter ?? null],
++        });
++      },
++      async read(feature, id) {
++        const [row] = await db.all<{ payload: string }>({
++          sql: 'SELECT payload FROM feature_records WHERE feature = ? AND id = ?',
++          params: [feature, id],
++        });
++        return row?.payload;
++      },
++      async take(feature, id) {
++        const [row] = await db.all<{ payload: string }>({
++          sql: 'DELETE FROM feature_records WHERE feature = ? AND id = ? RETURNING payload',
++          params: [feature, id],
++        });
++        return row?.payload;
++      },
++      async count(feature) {
++        const [row] = await db.all<{ total: number | string }>({
++          sql: 'SELECT COUNT(*) AS total FROM feature_records WHERE feature = ?',
++          params: [feature],
++        });
++        return Number(row?.total ?? 0);
++      },
++    },
+     transactionStore,
+     authCodeStore,
+     accessTokenStore,
+diff --git a/templates/hono/oidc-provider/features/backchannel-logout/delivery.ts b/templates/hono/oidc-provider/features/backchannel-logout/delivery.ts
+index 525c4d71..10810616 100644
+--- a/templates/hono/oidc-provider/features/backchannel-logout/delivery.ts
++++ b/templates/hono/oidc-provider/features/backchannel-logout/delivery.ts
+@@ -72,7 +72,7 @@ export async function sendLogoutRequest(
+   if (isSuccessfulLogoutResponse(response.status)) return true;
+   console.warn(
+     `[oidc-provider] the back-channel logout request to ${hostOf(uri)} was answered with ${
+-      response.type === 'opaqueredirect' ? 'a redirect' : `HTTP ${response.status}`
++      String(response.type) === 'opaqueredirect' ? 'a redirect' : `HTTP ${response.status}`
+     }`,
+   );
+   return false;
+diff --git a/templates/hono/oidc-provider/features/dpop/nonce.ts b/templates/hono/oidc-provider/features/dpop/nonce.ts
+index 1cb3a120..0683d15f 100644
+--- a/templates/hono/oidc-provider/features/dpop/nonce.ts
++++ b/templates/hono/oidc-provider/features/dpop/nonce.ts
+@@ -71,7 +71,7 @@ export async function dpopNonceKeyOf(secret: string | undefined): Promise<Crypto
+     return shared('dpopNonceKey', () => importDpopNonceKey(crypto.getRandomValues(new Uint8Array(MIN_DPOP_NONCE_SECRET_BYTES))));
+   }
+   if (configuredDpopNonceKey?.secret !== secret) {
+-    const bytes = new TextEncoder().encode(secret);
++    const bytes = Uint8Array.from(new TextEncoder().encode(secret));
+     if (bytes.length < MIN_DPOP_NONCE_SECRET_BYTES) {
+       throw new Error('The secret of the DPoP nonces must be at least 32 bytes long');
+     }
+diff --git a/templates/hono/oidc-provider/features/dpop/proof.ts b/templates/hono/oidc-provider/features/dpop/proof.ts
+index aab37030..15a73328 100644
+--- a/templates/hono/oidc-provider/features/dpop/proof.ts
++++ b/templates/hono/oidc-provider/features/dpop/proof.ts
+@@ -480,7 +480,7 @@ function decodeJsonObject(segment: string): Record<string, unknown> | undefined
+   const bytes = decodeBase64Url(segment);
+   if (bytes === undefined || bytes.length === 0) return undefined;
+   try {
+-    const decoded: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
++    const decoded: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
+     if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) return undefined;
+     return decoded as Record<string, unknown>;
+   } catch {
+diff --git a/templates/hono/oidc-provider/features/dynamic-client-registration/feature.ts b/templates/hono/oidc-provider/features/dynamic-client-registration/feature.ts
+index 98e4a5b6..7a7bdf79 100644
+--- a/templates/hono/oidc-provider/features/dynamic-client-registration/feature.ts
++++ b/templates/hono/oidc-provider/features/dynamic-client-registration/feature.ts
+@@ -4,13 +4,14 @@ import './dependencies.js';
+ import { registerApp } from './endpoints/register/pipeline.js';
+ import {
+   dynamicClientStore,
++  persistentClientStore,
+   withDynamicallyRegisteredClientKeys,
+   withDynamicallyRegisteredClients,
+ } from './store.js';
+ 
+ /**
+  * OAuth 2.0 Dynamic Client Registration (RFC 7591): POST
+- * /register. The clients it issues are kept in an in-memory store
++ * /register. The clients it issues are kept in the SQL or in-memory store
+  * (store.ts) and resolved after the configured clients, so a static
+  * registration always wins; the public keys a registration carried (jwks)
+  * are handed out by the ClientKeyResolver the same way. Registration
+@@ -23,12 +24,14 @@ export const dynamicClientRegistration = defineFeature({
+   routes: [{ path: '/register', app: registerApp, methods: ['POST'], cors: 'protected' }],
+   // OIDC Discovery 1.0 §3: registration_endpoint.
+   discovery: (issuer) => ({ registration_endpoint: `${issuer}/register` }),
+-  context: ({ deps, options }) => ({
+-    dynamicClientStore,
+-    dynamicClientRegistrationConfig: extendDynamicClientRegistrationConfig(dynamicClientRegistrationConfig, options.dynamicClientRegistration),
+-    // Dynamically registered clients, and their keys, resolve after the configured clients.
+-    clientResolver: withDynamicallyRegisteredClients(deps.clientResolver),
+-    tokenClientResolver: withDynamicallyRegisteredClients(deps.tokenClientResolver),
+-    clientKeyResolver: withDynamicallyRegisteredClientKeys(deps.clientKeyResolver),
+-  }),
++  context: ({ deps, options, stores }) => {
++    const store = stores.featureRecords ? persistentClientStore(stores.featureRecords) : dynamicClientStore;
++    return {
++      dynamicClientStore: store,
++      dynamicClientRegistrationConfig: extendDynamicClientRegistrationConfig(dynamicClientRegistrationConfig, options.dynamicClientRegistration),
++      clientResolver: withDynamicallyRegisteredClients(deps.clientResolver, store),
++      tokenClientResolver: withDynamicallyRegisteredClients(deps.tokenClientResolver, store),
++      clientKeyResolver: withDynamicallyRegisteredClientKeys(deps.clientKeyResolver, store),
++    };
++  },
+ });
+diff --git a/templates/hono/oidc-provider/features/dynamic-client-registration/store.ts b/templates/hono/oidc-provider/features/dynamic-client-registration/store.ts
+index 8e7e0994..8c2f4d15 100644
+--- a/templates/hono/oidc-provider/features/dynamic-client-registration/store.ts
++++ b/templates/hono/oidc-provider/features/dynamic-client-registration/store.ts
+@@ -1,4 +1,5 @@
+ import type { ClientKeyResolver, ClientKeysByPurpose, ClientResolver, JwkSet, TokenClientResolver } from '@maronn-openid-connect/core';
++import type { FeatureRecords } from '../../store.js';
+ import type { DynamicallyRegisteredClient } from './registered-client.js';
+ import type { ClientRegistration, RegisteredClient } from '../../config.js';
+ 
+@@ -147,7 +148,7 @@ function keysByPurpose(jwks: JwkSet, purposes: readonly string[]): ClientKeysByP
+  */
+ export function withDynamicallyRegisteredClients<
+   Resolver extends ClientResolver | TokenClientResolver,
+->(base: Resolver): Resolver {
++>(base: Resolver, store = dynamicClientStore): Resolver {
+   return {
+     ...base,
+     async findClient(clientId: string): Promise<RegisteredClient | null> {
+@@ -155,7 +156,7 @@ export function withDynamicallyRegisteredClients<
+       if (registered) {
+         return registered;
+       }
+-      const registration = await dynamicClientStore.get(clientId);
++      const registration = await store.get(clientId);
+       if (!registration) {
+         return null;
+       }
+@@ -178,7 +179,7 @@ export function withDynamicallyRegisteredClients<
+  * そのリゾルバは、この機能が広げた `clientResolver` でクライアントを探すので、動的に登録したものも同じ扱いになる。
+  *
+  */
+-export function withDynamicallyRegisteredClientKeys(base: ClientKeyResolver): ClientKeyResolver {
++export function withDynamicallyRegisteredClientKeys(base: ClientKeyResolver, store = dynamicClientStore): ClientKeyResolver {
+   return {
+     ...base,
+     async findClientKeys(clientId, purpose, hint): Promise<JwkSet> {
+@@ -186,8 +187,32 @@ export function withDynamicallyRegisteredClientKeys(base: ClientKeyResolver): Cl
+       if (registered.keys.length > 0) {
+         return registered;
+       }
+-      const registration = await dynamicClientStore.get(clientId);
++      const registration = await store.get(clientId);
+       return { keys: [...(registration?.keys?.[purpose]?.keys ?? [])] };
+     },
+   };
+ }
++
++/**
++ * 動的登録の読み書きと件数の取得を同じ永続ストアで行う。
++ *
++ * 公開鍵を用途ごとに保存し、静的クライアントと同じくシークレットはハッシュだけを残す。
++ *
++ * @spec RFC 7591 §3.2
++ */
++export function persistentClientStore(records: FeatureRecords): DynamicallyRegisteredClientStore {
++  return {
++    async save(registration) {
++      if (registration.clientSecret !== undefined) throw new Error('Store only hashed client secrets');
++      await records.insert('dcr', registration.clientId, JSON.stringify(registration));
++    },
++    async get(id) {
++      const payload = await records.read('dcr', id);
++      return payload === undefined ? undefined : JSON.parse(payload) as ClientRegistration;
++    },
++    count: () => records.count('dcr'),
++    async delete(id) {
++      await records.take('dcr', id);
++    },
++  };
++}
+diff --git a/templates/hono/oidc-provider/features/mtls/certificate.ts b/templates/hono/oidc-provider/features/mtls/certificate.ts
+index 77a5d274..6ce46ed6 100644
+--- a/templates/hono/oidc-provider/features/mtls/certificate.ts
++++ b/templates/hono/oidc-provider/features/mtls/certificate.ts
+@@ -12,8 +12,7 @@
+  * RFC 9440 only. Run the OP behind a trusted terminator that removes or
+  * overwrites the Client-Cert header a client sent (RFC 9440 §4): the OP
+  * believes the header. For a terminator that hands the certificate over
+- * another way, change mtlsRequestOf() (request.ts) and
+- * readClientCertificate() below.
++ * through request.cf.tlsClientAuth set certificatePolicy.source to 'cloudflare'.
+  *
+  * tls_client_auth (RFC 8705 §2.1) authenticates a client only with a
+  * certificate whose chain the terminator validated. RFC 9440 has no way to
+@@ -21,10 +20,25 @@
+  * did not validate. Set trustVerifiedClientCert only on a private listener
+  * where the proxy replaces Client-Cert and forwards verified leaves only.
+  */
+-export const certificatePolicy = { trustVerifiedClientCert: false };
++export const certificatePolicy = {
++  trustVerifiedClientCert: false,
++  /** Set once at startup. In Workers mode no header can supply a certificate. */
++  source: 'client-cert' as 'client-cert' | 'cloudflare',
++};
++
++/** Cloudflare sets these on the incoming Request, outside HTTP headers. */
++export interface CloudflareTlsClientAuth {
++  certPresented: string;
++  certVerified: string;
++  certRevoked: string;
++  certFingerprintSHA256: string;
++  certSubjectDNRFC2253: string;
++}
+ 
+ /** The values of a request the checks of mutual TLS read (request.ts takes them out). */
+ export interface MtlsRequestInput {
++  /** The TLS peer metadata set by Workers, independent of all HTTP headers. */
++  readonly cloudflare?: CloudflareTlsClientAuth;
+   /** The value of the Client-Cert header (RFC 9440 §2.2), or null without one. */
+   readonly clientCert: string | null;
+   /** The value of the DPoP header (RFC 9449 §4.1), or null without one: only whether it is there is read. */
+@@ -49,10 +63,12 @@ export interface ClientCertificate {
+   /**
+    * The DER of the certificate, when the terminator hands the certificate
+    * itself over. Only tls_client_auth reads it, for the subject alternative
+-   * names of the certificate (x509.ts): without it, no client authenticates
+-   * with tls_client_auth.
++   * names of the certificate (x509.ts). A terminator may instead supply the
++   * verified subject DN.
+    */
+   readonly der?: Uint8Array;
++  /** Exact subject DN supplied by a trusted TLS terminator. */
++  readonly subjectDn?: string;
+ }
+ 
+ /** A Byte Sequence of Structured Field Values (RFC 8941 §3.3.5): base64 between two colons. */
+@@ -61,6 +77,9 @@ const BYTE_SEQUENCE = /^:([A-Za-z0-9+/]*={0,2}):$/;
+ /**
+  * リクエストの値から、クライアント証明書の値を読んで返す。
+  *
++ * Cloudflare では検証済みかつ失効していない接続の SHA-256 と主体 DN を使う。
++ * 検証結果が欠けた場合もヘッダーには切り替えない。
++ *
+  * `Client-Cert` ヘッダー（RFC 9440 §2.2）の値は、証明書の DER を base64 にして両側をコロンで囲んだものである。
+  * その DER の SHA-256 を、パディングのない base64url にして `x5tS256` に入れ（RFC 8705 §3.1）、DER そのものを `der` に入れる。
+  * `chainVerified` は既定で `false` にする。RFC 9440 には、TLS 終端がチェーンを検証したかどうかを伝える方法が無いためである。
+@@ -73,6 +92,15 @@ const BYTE_SEQUENCE = /^:([A-Za-z0-9+/]*={0,2}):$/;
+  * @spec RFC 8705 §3.1
+  */
+ export async function readClientCertificate(input: MtlsRequestInput): Promise<ClientCertificate | undefined> {
++  if (certificatePolicy.source === 'cloudflare') {
++    const auth = input.cloudflare;
++    if (auth?.certPresented !== '1' || auth.certVerified !== 'SUCCESS' || auth.certRevoked !== '0') return undefined;
++    const hex = auth.certFingerprintSHA256;
++    if (typeof hex !== 'string' || !/^[0-9a-f]{64}$/i.test(hex)) return undefined;
++    const bytes = hex.match(/../g)!.map(pair => Number.parseInt(pair, 16));
++    const x5tS256 = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
++    return { x5tS256, chainVerified: true, subjectDn: auth.certSubjectDNRFC2253 };
++  }
+   const der = decodeClientCertHeader(input.clientCert);
+   if (der === undefined) return undefined;
+   return { x5tS256: await certificateThumbprintOf(der), chainVerified: certificatePolicy.trustVerifiedClientCert, der };
+diff --git a/templates/hono/oidc-provider/features/mtls/config.ts b/templates/hono/oidc-provider/features/mtls/config.ts
+index 41f5d44e..feab6639 100644
+--- a/templates/hono/oidc-provider/features/mtls/config.ts
++++ b/templates/hono/oidc-provider/features/mtls/config.ts
+@@ -14,9 +14,9 @@
+  * client-auth.ts compares the certificate of a request with them.
+  *
+  * A client that authenticates with a certificate a certificate authority
+- * issued registers tls_client_auth (RFC 8705 §2.1) and exactly one of the
+- * tlsClientAuthSan… members below: the subject alternative name the OP is to
+- * expect in the certificate. subject.ts compares the certificate of a request
++ * issued registers tls_client_auth (RFC 8705 §2.1) and either the verified
++ * subject DN or one subject alternative name (the tlsClientAuthSan… fields).
++ * subject.ts compares the certificate of a request
+  * with it, once the reader of the certificate says its chain was validated
+  * (readClientCertificate(), certificate.ts: false as generated).
+  */
+@@ -24,6 +24,8 @@ export {};
+ 
+ declare module '../../config.js' {
+   interface RegisteredClient {
++    /** Static tls_client_auth registration with an exact verified subject DN (RFC 8705 §2.1.2). */
++    tlsClientAuthSubjectDn?: string;
+     /**
+      * EXTENSION (mtls): the tls_client_certificate_bound_access_tokens client
+      * metadata (RFC 8705 §3.4). true says the client uses certificate-bound
+@@ -48,10 +50,8 @@ declare module '../../config.js' {
+      * (RFC 8705 §2.1.2): the dNSName subject alternative name expected in the
+      * certificate of a client that authenticates with tls_client_auth, such
+      * as 'client.example.com'. Compared as the same string, letter case
+-     * included. A client of tls_client_auth registers exactly one of the four
+-     * tlsClientAuthSan… members: with none, or with more than one, it does
+-     * not authenticate (invalid_client). The subject distinguished name
+-     * (tls_client_auth_subject_dn) is not supported. The memory database
++     * included. A client using SAN registers exactly one tlsClientAuthSan…
++     * member and omits tlsClientAuthSubjectDn. The memory database
+      * keeps the member with the client, the SQL and key-value databases in
+      * the payload of the client. A client registered through POST /register
+      * (dynamic-client-registration) has it as tls_client_auth_san_dns in
+diff --git a/templates/hono/oidc-provider/features/mtls/feature.ts b/templates/hono/oidc-provider/features/mtls/feature.ts
+index 65e966bd..69e7db49 100644
+--- a/templates/hono/oidc-provider/features/mtls/feature.ts
++++ b/templates/hono/oidc-provider/features/mtls/feature.ts
+@@ -34,7 +34,7 @@ import './config.js';
+  * Client-Cert header says false, so as generated tls_client_auth
+  * authenticates no client: change readClientCertificate() (certificate.ts)
+  * for a terminator that validates the chain. The subject distinguished name
+- * (tls_client_auth_subject_dn) is not supported.
++ * is available to static clients when Cloudflare provides a verified DN.
+  * The token endpoint binds the access tokens of a client registered with
+  * tlsClientCertificateBoundAccessTokens
+  * (tls_client_certificate_bound_access_tokens, ./config.ts) to the client
+diff --git a/templates/hono/oidc-provider/features/mtls/request.ts b/templates/hono/oidc-provider/features/mtls/request.ts
+index eb97baec..675133e8 100644
+--- a/templates/hono/oidc-provider/features/mtls/request.ts
++++ b/templates/hono/oidc-provider/features/mtls/request.ts
+@@ -9,20 +9,24 @@
+  * The OP does not terminate TLS: the TLS terminating reverse proxy in front
+  * of it hands the certificate of the handshake over, in the Client-Cert
+  * header of RFC 9440 as generated. Where the certificate arrives another way
+- * (a header of another form, request.cf.tlsClientAuth on Cloudflare Workers),
+- * change this function and readClientCertificate() to read it from there.
++ * on Workers, set certificatePolicy.source to 'cloudflare' at startup.
+  */
+-import type { MtlsRequestInput } from './certificate.js';
++import type { CloudflareTlsClientAuth, MtlsRequestInput } from './certificate.js';
+ 
+ /**
+  * リクエストから、`Client-Cert` ヘッダーと `DPoP` ヘッダーの値を取り出す。
+  *
+- * ヘッダーが無ければ、その値を `null` にする。
++ * ヘッダーが無ければ、その値を `null` にする。Cloudflare の接続情報も取り出し、どちらを信頼するかは readClientCertificate が決める。
+  * `Client-Cert` は、TLS 終端がハンドシェイクで受け取ったクライアント証明書を入れるヘッダーである（RFC 9440 §2.2）。
+  * `DPoP` は、証明書束縛を登録したクライアントが DPoP proof を送ったかどうかを見分けるためだけに取り出す。
+  *
+  * @spec RFC 9440 §2.2
+  */
+ export function mtlsRequestOf(request: Request): MtlsRequestInput {
+-  return { clientCert: request.headers.get('Client-Cert'), dpop: request.headers.get('DPoP') };
++  const { cf } = request as Request & { cf?: { tlsClientAuth?: CloudflareTlsClientAuth } };
++  return {
++    clientCert: request.headers.get('Client-Cert'),
++    dpop: request.headers.get('DPoP'),
++    cloudflare: cf?.tlsClientAuth,
++  };
+ }
+diff --git a/templates/hono/oidc-provider/features/mtls/subject.ts b/templates/hono/oidc-provider/features/mtls/subject.ts
+index 11bcbfd1..6520d195 100644
+--- a/templates/hono/oidc-provider/features/mtls/subject.ts
++++ b/templates/hono/oidc-provider/features/mtls/subject.ts
+@@ -7,9 +7,8 @@
+  * expect in the certificate, as a subject alternative name (RFC 8705 §2.1.2):
+  * tls_client_auth_san_dns, tls_client_auth_san_uri, tls_client_auth_san_ip or
+  * tls_client_auth_san_email (tlsClientAuthSanDns … of RegisteredClient,
+- * config.ts). The subject distinguished name (tls_client_auth_subject_dn) is
+- * not supported: a client that registered only that authenticates with no
+- * certificate.
++ * config.ts). A static client may instead register a subject DN for a
++ * terminator that provides a verified DN.
+  *
+  * The method relies on a validated certificate chain. The OP validates none:
+  * it compares the subject only when the reader of the certificate says the
+@@ -47,6 +46,7 @@ export const CERTIFICATE_SUBJECT_METADATA = [
+  *
+  * 次の順に確かめ、どれかに当たれば `false` を返す。
+  * - 証明書の `chainVerified` が `true` でない。この方式は検証済みのチェーンに頼るので（RFC 8705 §2.1）、TLS 終端がチェーンを検証したと伝えられた証明書だけを比べる。`certificatePolicy.trustVerifiedClientCert` は既定で `false` である
++ * - 静的登録の主体 DN があれば、SAN と併用していないことと検証済み DN との完全一致で判定する。以下は SAN の場合
+  * - クライアントが主体をちょうど一つ登録していない（{@link registeredCertificateSubjectOf}）
+  * - 証明書の値が証明書そのもの（`der`）を持たない。SAN を読めない
+  * - 証明書の SAN に、登録した主体と同じ項目が無い（{@link matchesRegisteredSubject}）
+@@ -56,6 +56,13 @@ export const CERTIFICATE_SUBJECT_METADATA = [
+  */
+ export function presentsRegisteredSubject(client: TokenClientInfo, certificate: ClientCertificate): boolean {
+   if (certificate.chainVerified !== true) return false;
++  const registered = client as RegisteredClient;
++  const dn = registered.tlsClientAuthSubjectDn;
++  if (dn !== undefined) {
++    const metadata = (client as { registrationMetadata?: Record<string, unknown> }).registrationMetadata;
++    if (CERTIFICATE_SUBJECT_METADATA.some(item => registered[item.member] != null || metadata?.[item.metadata] != null)) return false;
++    return typeof dn === 'string' && dn !== '' && dn === certificate.subjectDn;
++  }
+   const subject = registeredCertificateSubjectOf(client);
+   if (subject === undefined || certificate.der === undefined) return false;
+   return matchesRegisteredSubject(subject, readSubjectAlternativeNames(certificate.der));
+diff --git a/templates/hono/oidc-provider/features/par/feature.ts b/templates/hono/oidc-provider/features/par/feature.ts
+index 2fbbeb38..4c03518e 100644
+--- a/templates/hono/oidc-provider/features/par/feature.ts
++++ b/templates/hono/oidc-provider/features/par/feature.ts
+@@ -3,7 +3,7 @@ import { defineFeature } from '../feature.js';
+ import './dependencies.js';
+ import { parConfig } from './config.js';
+ import { parApp } from './endpoints/par/pipeline.js';
+-import { parStore } from './store.js';
++import { parStore, persistentParStore } from './store.js';
+ 
+ /**
+  * Pushed Authorization Requests (RFC 9126): POST /par, and the
+@@ -21,5 +21,8 @@ export const par = defineFeature({
+     pushed_authorization_request_endpoint: `${issuer}/par`,
+     ...(parConfig.requirePushedAuthorizationRequests ? { require_pushed_authorization_requests: true } : {}),
+   }),
+-  context: ({ deps }) => parConfig.allowPendingRequestReuse ? pendingRequestContext(parStore, deps.transactionStore) : { parStore },
++  context: ({ deps, stores }) => {
++    const store = stores.featureRecords ? persistentParStore(stores.featureRecords) : parStore;
++    return parConfig.allowPendingRequestReuse ? pendingRequestContext(store, deps.transactionStore) : { parStore: store };
++  },
+ });
+diff --git a/templates/hono/oidc-provider/features/par/store.ts b/templates/hono/oidc-provider/features/par/store.ts
+index 87002f34..b5c6fbe3 100644
+--- a/templates/hono/oidc-provider/features/par/store.ts
++++ b/templates/hono/oidc-provider/features/par/store.ts
+@@ -1,3 +1,4 @@
++import type { FeatureRecords } from '../../store.js';
+ import type {
+   PushedAuthorizationRecord,
+   PushedAuthorizationRequestStore,
+@@ -71,3 +72,32 @@ const parStoreRegistry = globalThis as typeof globalThis & {
+ export const parStore: PushedAuthorizationRequestStore =
+   (parStoreRegistry.__oidcPushedAuthorizationRequestStore ??=
+     new InMemoryPushedAuthorizationRequestStore());
++
++/** JSON から PAR の日時を復元する。有効期限の判定は resolvePushedRequestUri が行う。 */
++function decodePushedRequest(payload?: string): PushedAuthorizationRecord | null {
++  if (payload === undefined) return null;
++  const record = JSON.parse(payload) as PushedAuthorizationRecord;
++  return { ...record, createdAt: new Date(record.createdAt), expiresAt: new Date(record.expiresAt) };
++}
++
++/**
++ * 複数のインスタンスから使える PAR ストアを返す。
++ *
++ * 表示中の認可を完了できるよう、保存期間にはトランザクションの 10 分を加える。
++ * 再表示は期限内に限り、完了時には一つの DELETE RETURNING で消費する。
++ *
++ * @spec RFC 9126 §7.3
++ */
++export function persistentParStore(records: FeatureRecords): PushedAuthorizationRequestStore {
++  return {
++    async save(record) {
++      await records.insert('par', record.requestUri, JSON.stringify(record), Math.ceil(record.expiresAt.getTime() / 1000) + 600);
++    },
++    async read(uri) {
++      return decodePushedRequest(await records.read('par', uri));
++    },
++    async consume(uri) {
++      return decodePushedRequest(await records.take('par', uri));
++    },
++  };
++}
+diff --git a/templates/hono/oidc-provider/features/rp-initiated-logout/request.ts b/templates/hono/oidc-provider/features/rp-initiated-logout/request.ts
+index 0b59f9ec..2c2669eb 100644
+--- a/templates/hono/oidc-provider/features/rp-initiated-logout/request.ts
++++ b/templates/hono/oidc-provider/features/rp-initiated-logout/request.ts
+@@ -33,7 +33,7 @@ export function endSessionQueryRequestOf(request: Request): EndSessionRequestInp
+  */
+ export async function endSessionFormRequestOf(request: Request): Promise<EndSessionRequestInput> {
+   const form = await request.formData().catch(() => null);
+-  const lastValues = new Map<string, FormDataEntryValue>();
++  const lastValues = new Map<string, string | File>();
+   for (const [name, value] of form?.entries() ?? []) {
+     lastValues.set(name, value);
+   }
+diff --git a/templates/hono/oidc-provider/store.ts b/templates/hono/oidc-provider/store.ts
+index b7cd40a6..01a58c7a 100644
+--- a/templates/hono/oidc-provider/store.ts
++++ b/templates/hono/oidc-provider/store.ts
+@@ -305,6 +305,8 @@ export interface ClientAssertionJtiStorage {
+ }
+ 
+ export interface ProviderStores {
++  /** Durable JSON records for optional features. A missing store selects their in-memory defaults. */
++  featureRecords?: FeatureRecords;
+   transactionStore: TransactionStorage;
+   authCodeStore: AuthorizationCodeStorage;
+   accessTokenStore: AccessTokenStorage;
+@@ -316,3 +318,11 @@ export interface ProviderStores {
+   upstreamLoginStore: UpstreamLoginStorage;
+   clientAssertionJtiStore: ClientAssertionJtiStorage;
+ }
++
++/** Feature-scoped records. A take must read and delete in one operation. */
++export interface FeatureRecords {
++  insert(feature: string, id: string, payload: string, purgeAfter?: number): Promise<void>;
++  read(feature: string, id: string): Promise<string | undefined>;
++  take(feature: string, id: string): Promise<string | undefined>;
++  count(feature: string): Promise<number>;
++}

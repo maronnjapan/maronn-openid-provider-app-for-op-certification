@@ -1,0 +1,53 @@
+name: Cloudflare certification providers
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        description: Deploy the providers or rotate the Dynamic OP signing key
+        default: deploy
+        options: [deploy, rotate-oidc-key]
+permissions:
+  contents: read
+jobs:
+  providers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: certification-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+      cancel-in-progress: false
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm install -g pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run typecheck
+      - run: pnpm test
+      - run: pnpm run deploy --dry-run
+      - name: Deploy and verify on Cloudflare
+        if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ZONE: ${{ vars.CLOUDFLARE_ZONE }}
+          OP_STATE_KEY: ${{ secrets.OP_STATE_KEY }}
+          CONFORMANCE_SUITE_URL: ${{ vars.CONFORMANCE_SUITE_URL }}
+          OPERATION: ${{ inputs.operation }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] && [ "$GITHUB_EVENT_NAME" = push ]; then
+            echo "Cloudflare token is unset. Completed validation only."
+            exit 0
+          fi
+          if [ "$OPERATION" = rotate-oidc-key ]; then
+            pnpm run deploy --rotate-oidc-key
+          else
+            pnpm run deploy
+          fi

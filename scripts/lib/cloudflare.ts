@@ -1,0 +1,136 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { ClientCertificate } from './material.js';
+import { ScriptError } from './log.js';
+
+export interface Zone {
+  name: string;
+  id: string;
+  account: { id: string };
+}
+type Database = { uuid: string; name: string };
+type ApiResult<T> = { success: boolean; result: T; errors?: { code: number }[]; result_info?: { total_pages: number } };
+export type Api = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
+
+export function cloudflare(token: string): Api {
+  return async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+    const response = await fetch('https://api.cloudflare.com/client/v4' + path, {
+      method, redirect: 'error',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
+    });
+    const data = await response.json() as ApiResult<T>;
+    if (!response.ok || !data.success) {
+      const codes = data.errors?.map(e => e.code).join(', ');
+      throw new ScriptError('Cloudflare ' + method + ' ' + path + ' HTTP ' + response.status + ' (' + codes + ')');
+    }
+    if ((data.result_info?.total_pages ?? 0) > 1) {
+      throw new ScriptError('候補が多いため、トークンの対象ゾーンを絞ってください。');
+    }
+    return data.result;
+  };
+}
+
+export async function selectZone(api: Api, name?: string) {
+  const query = new URLSearchParams({ status: 'active', per_page: '50' });
+  if (name) query.set('name', name);
+  const zones = await api<Zone[]>('/zones?' + query);
+  if (zones.length !== 1 || (name && zones[0].name !== name)) {
+    throw new ScriptError('有効なゾーンを一つだけ選べるトークンを使うか、CLOUDFLARE_ZONE を指定してください。');
+  }
+  return zones[0];
+}
+
+export async function database(api: Api, zone: Zone, name: string, readOnly: boolean) {
+  const path = '/accounts/' + zone.account.id + '/d1/database';
+  const matches = await api<Database[]>(path + '?name=' + encodeURIComponent(name));
+  const existing = matches.find(db => db.name === name);
+  if (existing) return existing.uuid;
+  if (readOnly) throw new ScriptError(name + ' がありません。先に deploy を実行してください。');
+  return (await api<Database>(path, 'POST', { name })).uuid;
+}
+
+/** Store only authenticated ciphertext. Each profile uses its own database. */
+export function backup(api: Api, zone: Zone, uuid: string) {
+  const query = async (sql: string, params: string[] = []) => {
+    const rows = await api<Array<{ success: boolean; results: Array<{ payload: string }> }>>(
+      '/accounts/' + zone.account.id + '/d1/database/' + uuid + '/query', 'POST', { sql, params },
+    );
+    if (!rows[0]?.success) throw new ScriptError('D1 の設定の読み書きに失敗しました。');
+    return rows[0].results;
+  };
+  return {
+    async load() {
+      return (await query('SELECT payload FROM certification_state WHERE id = 1'))[0]?.payload;
+    },
+    async save(value: string) {
+      await query('INSERT INTO certification_state (id, payload) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET payload=excluded.payload', [value]);
+    },
+  };
+}
+
+/** Cloudflare signs the CSR. Only the suite receives the corresponding private key. */
+export async function issueCertificate(api: Api, zone: Zone, clientId: string): Promise<ClientCertificate> {
+  const cn = 'maronn-' + randomUUID();
+  const directory = mkdtempSync(join(tmpdir(), 'oidc-csr-'));
+  const file = join(directory, 'tls.key');
+  let key: string;
+  let csr: string;
+  try {
+    csr = execFileSync('openssl', ['req', '-new', '-newkey', 'rsa:2048', '-sha256', '-nodes',
+      '-keyout', file, '-subj', '/CN=' + cn], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    key = readFileSync(file, 'utf8');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+  const result = await api<{ certificate: string; id: string; expires_on: string }>(
+    '/zones/' + zone.id + '/client_certificates', 'POST', { csr, validity_days: 365 },
+  );
+  // Read the issued name for static registration. Only the edge verifies the TLS peer.
+  const subject = execFileSync('openssl', ['x509', '-noout', '-subject', '-nameopt', 'RFC2253'],
+    { input: result.certificate, encoding: 'utf8' }).trim().replace(/^subject=\s*/, '');
+  if (!subject.includes('CN=' + cn) || !Number.isFinite(Date.parse(result.expires_on))) {
+    throw new ScriptError(clientId + ' に発行された証明書の登録情報が不正です。');
+  }
+  return { id: result.id, cert: result.certificate, key, subject, expires: result.expires_on };
+}
+
+/** This endpoint replaces the entire set. Preserve other Cloudflare-managed CA users. */
+export async function enableMtls(api: Api, zone: Zone, hosts: string[]) {
+  const path = '/zones/' + zone.id + '/certificate_authorities/hostname_associations';
+  type Associations = { hostnames: string[] | null };
+  const existing = (await api<Associations>(path)).hostnames ?? [];
+  const hostnames = [...new Set([...existing, ...hosts])];
+  if (hostnames.length === existing.length) return;
+  await api(path, 'PUT', { hostnames });
+  const applied = (await api<Associations>(path)).hostnames ?? [];
+  if (hostnames.some(host => !applied.includes(host))) throw new ScriptError('mTLS のホスト設定を確認できません。');
+}
+
+const ciphers = [
+  'ECDHE-ECDSA-AES128-GCM-SHA256', 'ECDHE-RSA-AES128-GCM-SHA256',
+  'ECDHE-ECDSA-AES256-GCM-SHA384', 'ECDHE-RSA-AES256-GCM-SHA384',
+];
+
+/** Never weaken or replace the security settings of other hosts in the zone. */
+export async function secureHost(api: Api, zone: Zone, host: string) {
+  const zonePath = '/zones/' + zone.id;
+  const base = zonePath + '/hostnames/settings/';
+  for (const [setting, value] of [['min_tls_version', '1.2'], ['ciphers', ciphers]] as const) {
+    try {
+      await api(base + setting + '/' + host, 'PUT', { value });
+    } catch (error) {
+      // A zone without Advanced Certificate Manager may already meet the TLS requirements.
+      const min = await api<{ value: string }>(zonePath + '/settings/min_tls_version');
+      if (min.value === '1.3') continue;
+      const allowed = (await api<{ value: string[] }>(zonePath + '/settings/ciphers')).value;
+      if (min.value !== '1.2' || !allowed?.length || !allowed.every(c => ciphers.includes(c))) {
+        throw new ScriptError(host + ' の TLS 設定には Advanced Certificate Manager と SSL 権限が必要です。' + String(error));
+      }
+    }
+  }
+}

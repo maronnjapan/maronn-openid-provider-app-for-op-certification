@@ -19,7 +19,7 @@
     "hono": "^5.0.1"
   },
   "devDependencies": {
-    "@maronn-openid-connect/cli": "0.22.0",
+    "@maronn-openid-connect/cli": "0.23.0",
     "@types/node": "^26.6.4",
     "cf": "1.1.0",
     "miniflare": "5.20261208.1",

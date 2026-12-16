@@ -16,8 +16,8 @@ importers:
         version: 5.0.1
     devDependencies:
       '@maronn-openid-connect/cli':
-        specifier: 0.22.0
-        version: 0.22.0
+        specifier: 0.23.0
+        version: 0.23.0
       '@types/node':
         specifier: ^26.6.4
         version: 26.6.5
@@ -438,8 +438,8 @@ packages:
   '@jridgewell/trace-mapping@0.3.9':
     resolution: {integrity: sha512-3Belt6tdc8bPgAtbcmdtNJlirVoTmEb5e2gC94PnkwEW9jI6CAHUeoG85tjWP5WquqfavoMtMwiG4P926ZKKuQ==}
 
-  '@maronn-openid-connect/cli@0.22.0':
-    resolution: {integrity: sha512-wXSrlgTC4ULhddvhTXyy3mStOQhqvOvaZDyHhjtUmGbWvkkckA8RyvBlSrGkHVPFhBwsnrPEzGDHjbr7wN5yqg==}
+  '@maronn-openid-connect/cli@0.23.0':
+    resolution: {integrity: sha512-ACtfISsPJC6zBNnCZ7n6FRBDKL8DJyWVaQOsjBpLfFhY8n448XCFXdxuQfbCcRlP9txK4ZGm6Ab7xXe+ZDa30A==}
     hasBin: true
 
   '@maronn-openid-connect/core@0.14.0':
@@ -1121,7 +1121,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@maronn-openid-connect/cli@0.22.0': {}
+  '@maronn-openid-connect/cli@0.23.0': {}
 
   '@maronn-openid-connect/core@0.14.0': {}
 

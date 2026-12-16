@@ -12,17 +12,14 @@ function replaceOnce(path: string, before: string, after: string) {
 /** Apply changes to the temporary output of maronn-oidc, never to the installed package. */
 export function customize(out: string, profile: Profile) {
   const fapi = isFapi(profile);
-  // Temporary SQL backport from upstream PR #322 until the CLI ships it.
-  const patches = ['patches/sql.patch'];
-  if (profile === 'oidc') patches.push('patches/sql-registration.patch');
-  if (fapi) patches.push('patches/sql-par.patch', 'patches/static-subject-dn.patch');
-  execFileSync('git', ['apply', '--directory=' + out, ...patches], { stdio: ['ignore', 'ignore', 'inherit'] });
-
   writeFileSync(out + '/db/instance.ts', "export { createDatabase } from '../../../src/database.js';\n");
   copyFileSync('workers/' + (fapi ? 'fapi' : profile) + '.ts', out + '/worker.ts');
 
   const features = out + '/features/';
   if (fapi) {
+    execFileSync('git', ['apply', '--directory=' + out, 'patches/static-subject-dn.patch'],
+      { stdio: ['ignore', 'ignore', 'inherit'] });
+
     // Use the two mTLS extension points. Keep the original thumbprint helper for registered keys.
     const mtls = features + 'mtls/';
     renameSync(mtls + 'certificate.ts', mtls + 'rfc9440.ts');

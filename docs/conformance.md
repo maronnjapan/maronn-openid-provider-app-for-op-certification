@@ -42,4 +42,6 @@
 - `profiles`（例: `oidc,logout`）と `plans`（プラン ID の glob。例: `config,basic,dynamic-*`）で対象を絞れる。
 - 事前に、スイートの **Tokens** 画面で API トークンを発行し、リポジトリの Secret `CONFORMANCE_TOKEN` に登録する。`CLOUDFLARE_API_TOKEN` と `OP_STATE_KEY` はデプロイと同じものを使う。
 - シークレットの値は Actions のログでマスクし、設定ファイルはジョブの終わりに削除する。成果物としてはアップロードしない。
+- 失敗したモジュールや最後まで進まなかったモジュールは、実行のあとにスイートのログの要点を表示する（`scripts/conformance-followup.py`）。
+- `rotate_keys` を有効にすると、実行のあとに `oidcc-server-rotate-keys` を作り直し、全プランのモジュールが現在の JWKS を読んだところで `pnpm run deploy --rotate-oidc-key` を 1 回実行してから開始する。デプロイ中の oidc の署名鍵が切り替わる。
 - OP のエラーページやログイン画面、ログアウト完了画面で終わるモジュールは、スイートがその画面のスクリーンショットを画像の欄に添付する（`scripts/conformance.ts` の `overridesFor()`）。添付した画像は、認定の申請前にスイートの画面で確かめる。

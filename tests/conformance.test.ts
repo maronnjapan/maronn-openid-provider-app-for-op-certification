@@ -42,3 +42,8 @@ test('the reused PAR request_uri module stops at the login page on its first vis
   assert.ok(!JSON.stringify(first).includes('secret-password'));
   assert.ok(JSON.stringify(second).includes('secret-password'));
 });
+
+test('the user-rejects module denies consent', () => {
+  const [entry] = overridesFor('https://op.example.org', 'pw', false)['fapi2-security-profile-final-user-rejects-authentication'].browser;
+  assert.deepEqual(entry.tasks.find(task => task.task === 'Consent')?.commands, [['click', 'css', 'button[value=deny]']]);
+});

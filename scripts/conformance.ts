@@ -108,16 +108,21 @@ export function overridesFor(issuer: string, password: string, logout: boolean):
     };
   }
   // The first visit to a PAR request_uri must stop at the login page; the second logs in (FAPI 2.0 Security Profile §5.3.2.2 Note 3).
-  const withLoginScreenshot = overrides['oidcc-prompt-login'].browser[0];
+  // No screenshot on the second visit: filling the login placeholder would end the module before the callback arrives.
   overrides['fapi2-security-profile-final-par-ensure-reused-request-uri-prior-to-auth-completion-succeeds'] = {
     browser: [
       {
         match: issuer + '/authorize*', 'match-limit': 1,
         tasks: [{ task: 'Stop at the login page', match: issuer + '/login*', commands: [['wait', 'xpath', '//*', 10, 'Login']] }],
       },
-      withLoginScreenshot,
+      login,
     ],
   };
+  // The user denies consent, so the OP returns access_denied to the client (FAPI 2.0 Security Profile, OIDC Core 1.0 §3.1.2.6).
+  const deny = login.tasks.map(task => task.task === 'Consent'
+    ? { ...task, optional: false, commands: [['click', 'css', 'button[value=deny]']] }
+    : task);
+  overrides['fapi2-security-profile-final-user-rejects-authentication'] = { browser: [{ ...login, tasks: deny }] };
   if (logout) {
     // Without a redirect, the OP asks before logging out and then shows that the user is logged out (RP-Initiated Logout 1.0 §3, §4).
     const loggedOut: BrowserEntry = {

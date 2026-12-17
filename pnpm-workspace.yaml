@@ -3,4 +3,4 @@ allowBuilds:
   workerd: true
 minimumReleaseAgeExclude:
   - '@maronn-openid-connect/cli@0.23.0'
-  - '@maronn-openid-connect/core@0.14.0'
+  - '@maronn-openid-connect/core@0.14.1'

@@ -62,7 +62,7 @@ pnpm run generate:check
 
 ### CLI に渡す引数
 
-[generate.ts](../scripts/generate.ts) は `@maronn-openid-connect/cli@0.23.0` の `maronn-oidc generate hono --db sql` に、[profiles.ts](../scripts/lib/profiles.ts) の引数と `-o <出力先>` を加える。各アプリは `@maronn-openid-connect/core@0.14.0` を使う。
+[generate.ts](../scripts/generate.ts) は `@maronn-openid-connect/cli@0.23.0` の `maronn-oidc generate hono --db sql` に、[profiles.ts](../scripts/lib/profiles.ts) の引数と `-o <出力先>` を加える。各アプリは `@maronn-openid-connect/core@0.14.1` を使う。
 
 | Worker のソース | 追加引数 | 生成時の設定 |
 |---|---|---|

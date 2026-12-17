@@ -8,7 +8,7 @@
     "build": "wrangler deploy --dry-run"
   },
   "dependencies": {
-    "@maronn-openid-connect/core": "0.14.0",
+    "@maronn-openid-connect/core": "0.14.1",
     "hono": "5.0.1"
   },
   "devDependencies": {

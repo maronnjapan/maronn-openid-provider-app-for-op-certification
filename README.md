@@ -235,6 +235,8 @@ GitHub Actions の **Summary → deploy (6 Workers)** に表示されたホス�
 
 ### 接続を確認する
 
+TLS 1.3 専用のゾーンでは、公開時に [verify.ts](scripts/lib/verify.ts) が通常ホスト 6 件と mTLS 用ホスト 4 件に接続する。サーバー証明書を検証して TLS 1.3 で接続でき、かつ TLS 1.2 の接続を TLS 層で拒否した場合に、ログに `TLS 1.3 accepted and TLS 1.2 rejected` とホスト名が表示される。タイムアウトや名前解決の失敗は拒否の証拠にしない。端末や社内ネットワークのプロキシが TLS を終端する環境では、接続先がそのプロキシになる点に注意する。
+
 `curl`、`jq`、OpenSSL のある環境で、次の `HOST` を `sp` の issuer のホスト名（`https://` と末尾の `/` を除く）に置き換えて実行する。API トークンやクライアント証明書は不要。
 
 ```bash

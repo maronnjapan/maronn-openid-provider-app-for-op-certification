@@ -1,4 +1,5 @@
 import { request } from 'node:https';
+import { connect } from 'node:tls';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ClientCertificate, DeploymentCredentials } from './credentials.js';
@@ -79,11 +80,42 @@ export async function probe(target: Target, credentials: DeploymentCredentials, 
   }
 }
 
+/** Check the edge handshake itself, without sending HTTP headers, credentials or keys. */
+function handshake(host: string, version: 'TLSv1.3' | 'TLSv1.2') {
+  return new Promise<void>((resolve, reject) => {
+    const socket = connect({ host, port: 443, servername: host, minVersion: version, maxVersion: version });
+    socket.setTimeout(10000, () => socket.destroy(new Error(host + ' TLS handshake timed out')));
+    socket.once('error', reject);
+    socket.once('secureConnect', () => {
+      socket.destroy();
+      resolve();
+    });
+  });
+}
+
+export async function verifyTls13Only(host: string, connectWith = handshake) {
+  await connectWith(host, 'TLSv1.3');
+  try {
+    await connectWith(host, 'TLSv1.2');
+  } catch (error) {
+    // An unreachable server, bad certificate or timeout is not proof of a protocol rejection.
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION' || code === 'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE') return;
+    throw error;
+  }
+  throw new Error(host + ' still accepts TLS 1.2');
+}
+
 /** Give DNS, custom domains, Worker code and certificate settings time to propagate. */
-export async function verify(target: Target, credentials: DeploymentCredentials) {
+export async function verify(target: Target, credentials: DeploymentCredentials, minimumTls?: '1.2' | '1.3') {
+  const hosts = [target.issuer, ...(target.mtls ? [target.mtls] : [])].map(url => new URL(url).hostname);
   for (let i = 0; i < 48; i++) {
     try {
+      if (minimumTls === '1.3') {
+        for (const host of hosts) await verifyTls13Only(host);
+      }
       await probe(target, credentials);
+      if (minimumTls === '1.3') console.log('  TLS 1.3 accepted and TLS 1.2 rejected: ' + hosts.join(', '));
       return;
     } catch (error) {
       if (i === 47) throw new ScriptError(target.issuer + ' の動作確認に失敗しました。' + String(error));

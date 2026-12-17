@@ -133,7 +133,7 @@ const ciphers = [
 ];
 
 /** FAPI 2.0 §5.2. Check before creating resources, without per-host ACM calls. */
-export async function ensureFapiTls(api: Api, zone: Zone, tls13Zone?: string) {
+export async function ensureFapiTls(api: Api, zone: Zone, tls13Zone?: string): Promise<'1.3' | '1.2'> {
   const enable = tls13Zone !== undefined;
   if (enable && tls13Zone !== zone.name) {
     throw new ScriptError('--tls13-zone が公開対象のゾーン名と一致しません。TLS 設定は変更していません。');
@@ -159,12 +159,12 @@ export async function ensureFapiTls(api: Api, zone: Zone, tls13Zone?: string) {
       // Confirm TLS 1.3 is available before refusing all earlier clients.
       if (tls13 === 'off') await update('tls_1_3', 'on');
       if (minimum !== '1.3') await update('min_tls_version', '1.3');
-      return;
+      return '1.3';
     }
-    if (tls13 !== 'off') return;
+    if (tls13 !== 'off') return '1.3';
   } else if (minimum === '1.2') {
     const { value } = await api<{ value: string[] }>(base + 'ciphers');
-    if (Array.isArray(value) && value.length && value.every(c => ciphers.includes(c))) return;
+    if (Array.isArray(value) && value.length && value.every(c => ciphers.includes(c))) return '1.2';
   }
   throw new ScriptError(zone.name + ' の TLS 設定が FAPI の条件を満たしていません。' +
     '試験専用ゾーンで TLS 1.3 を有効にし、Minimum TLS Version を 1.3 にしてください。' +

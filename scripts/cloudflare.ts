@@ -64,7 +64,7 @@ async function main() {
   const key = process.env.OP_STATE_KEY || token!;
   const operation: Operation = dry ? 'dry-run' : readOnly ? 'plans' : rotate ? 'rotate-oidc-key' : 'deploy';
   const targets = providerTargets(zone, suite, operation);
-  if (operation === 'deploy') await ensureFapiTls(api, zone, options['tls13-zone']);
+  const minimumTls = operation === 'deploy' ? await ensureFapiTls(api, zone, options['tls13-zone']) : undefined;
   mkdirSync('.deploy/targets', { recursive: true });
   await runProviders(operation, targets, async target => {
     const { name, profile, mtls } = target;
@@ -118,7 +118,7 @@ async function main() {
         ...(fapi ? { DPOP_NONCE_SECRET: credentials.nonce } : {}),
       }, async file => run('deploy', '--secrets-file', file));
       if (mtls) await enableMtls(api, zone, [new URL(mtls).hostname]);
-      await verify(target, credentials);
+      await verify(target, credentials, minimumTls);
     }
     planFiles(profile, plans, credentials.passwords);
     console.log('  ' + plans.length + ' plans in .deploy/plans/' + profile);

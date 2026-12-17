@@ -4,6 +4,7 @@ import { migrate } from './database.js';
 import assert from 'node:assert/strict';
 import { createDeploymentCredentials, seal, unseal } from '../scripts/lib/credentials.js';
 import { createPlans } from '../scripts/lib/plans.js';
+import { verifyTls13Only } from '../scripts/lib/verify.js';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,7 +67,7 @@ test('default TLS check accepts TLS 1.3 or restricted TLS 1.2 without hostname A
     { min_tls_version: '1.2', ciphers: ['ECDHE-ECDSA-AES128-GCM-SHA256', 'ECDHE-RSA-AES256-GCM-SHA384'] },
   ]) {
     const { api, changes } = zoneSettings(values);
-    await ensureFapiTls(api, zone);
+    assert.equal(await ensureFapiTls(api, zone), values.min_tls_version);
     assert.deepEqual(changes, []);
   }
 });
@@ -91,9 +92,9 @@ test('zone-wide TLS changes require the exact zone name and are idempotent', asy
     await assert.rejects(ensureFapiTls(api, zone, wrong), /一致しません/);
   }
   assert.deepEqual(changes, []);
-  await ensureFapiTls(api, zone, zone.name);
-  await ensureFapiTls(api, zone, zone.name);
-  await ensureFapiTls(api, zone);
+  assert.equal(await ensureFapiTls(api, zone, zone.name), '1.3');
+  assert.equal(await ensureFapiTls(api, zone, zone.name), '1.3');
+  assert.equal(await ensureFapiTls(api, zone), '1.3');
   assert.deepEqual(changes, ['tls_1_3=on', 'min_tls_version=1.3']);
 });
 
@@ -103,6 +104,23 @@ test('verify TLS 1.3 before raising the minimum and check the new minimum before
     await assert.rejects(ensureFapiTls(api, zone, zone.name), /変更を確認できません/);
     assert.deepEqual(changes, [toggle === 'off' ? 'tls_1_3=on' : 'min_tls_version=1.3']);
   }
+});
+
+test('TLS 1.3 deployment probes require success followed by an explicit TLS 1.2 rejection', async () => {
+  const host = 'mtls.example.org';
+  const rejected = Object.assign(new Error('protocol version'), { code: 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION' });
+  const versions: string[] = [];
+  await verifyTls13Only(host, async (name, version) => {
+    assert.equal(name, host);
+    versions.push(version);
+    if (version === 'TLSv1.2') throw rejected;
+  });
+  assert.deepEqual(versions, ['TLSv1.3', 'TLSv1.2']);
+  await assert.rejects(verifyTls13Only(host, async () => {}), /still accepts TLS 1.2/);
+  await assert.rejects(verifyTls13Only(host, async () => { throw rejected; }), /protocol version/);
+  await assert.rejects(verifyTls13Only(host, async (_, version) => {
+    if (version === 'TLSv1.2') throw new Error('timeout');
+  }), /timeout/);
 });
 
 test('credential backup reads existing ciphertext, encrypts updates and rejects the wrong worker', async () => {

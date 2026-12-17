@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { browserFor, matches } from '../scripts/conformance.js';
+import { browserFor, matches, overridesFor } from '../scripts/conformance.js';
 
 test('plan filters match plan ids with globs', () => {
   assert.ok(matches('basic', ['*']));
@@ -19,4 +19,17 @@ test('browser automation logs in, approves consent and confirms logout on the pr
   assert.equal(authorize.tasks[1].match, issuer + '/consent*');
   assert.equal(logout.match, issuer + '/logout*');
   assert.equal(browserFor(issuer, 'x', false).length, 1);
+});
+
+test('modules that end on a provider page take a screenshot of it', () => {
+  const issuer = 'https://op.example.org';
+  const overrides = overridesFor(issuer, 'secret-password', true);
+  const error = overrides['oidcc-redirect-uri-query-mismatch'].browser[0];
+  assert.equal(error.match, issuer + '/authorize*');
+  assert.deepEqual(error.tasks[0].commands, [['wait', 'xpath', '//*', 10, 'Error', 'update-image-placeholder']]);
+  const login = overrides['oidcc-prompt-login'].browser[0].tasks[0];
+  assert.deepEqual(login.commands?.[0], ['wait', 'xpath', '//*', 10, 'Login', 'update-image-placeholder-optional']);
+  const [, logout] = overrides['oidcc-rp-initiated-logout-bad-id-token-hint'].browser;
+  assert.deepEqual(logout.tasks.map(task => task.task), ['Confirm logout', 'Expect the logged out page']);
+  assert.equal(overridesFor(issuer, 'x', false)['oidcc-rp-initiated-logout-no-params'], undefined);
 });

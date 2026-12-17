@@ -67,6 +67,72 @@ export function browserFor(issuer: string, password: string, logout: boolean): B
   return entries;
 }
 
+/** One screenshot of the page once it shows `text`, uploaded to the module's image placeholder. */
+function screenshot(text: string, optional = false): Command {
+  return ['wait', 'xpath', '//*', 10, text, optional ? 'update-image-placeholder-optional' : 'update-image-placeholder'];
+}
+
+/**
+ * Browser steps for the modules that expect a page instead of a redirect back
+ * to the suite. The suite fills each module's image placeholder with a
+ * screenshot of that page, as its own CI config does for the reference OP.
+ */
+export function overridesFor(issuer: string, password: string, logout: boolean): Record<string, { browser: BrowserEntry[] }> {
+  const [login] = browserFor(issuer, password, false);
+  const page = (match: string, task: string, text: string): BrowserEntry => ({
+    match: issuer + match,
+    tasks: [{ task, match: issuer + match, commands: [screenshot(text)] }],
+  });
+  const overrides: Record<string, { browser: BrowserEntry[] }> = {};
+  // The second authorization must show the login page again (OIDC Core 1.0 §3.1.2.1 prompt=login, max_age).
+  for (const module of ['oidcc-prompt-login', 'oidcc-max-age-1']) {
+    const tasks = login.tasks.map(task => task.task === 'Login'
+      ? { ...task, commands: [screenshot('Login', true), ...task.commands!] }
+      : task);
+    overrides[module] = { browser: [{ ...login, tasks }] };
+  }
+  // A redirect_uri that is not registered gets the OP's error page, not a redirect (OIDC Core 1.0 §3.1.2.2).
+  for (const module of [
+    'oidcc-ensure-registered-redirect-uri',
+    'oidcc-ensure-redirect-uri-in-authorization-request',
+    'oidcc-redirect-uri-query-added',
+    'oidcc-redirect-uri-query-mismatch',
+  ]) overrides[module] = { browser: [page('/authorize*', 'Expect the error page', 'Error')] };
+  // The login page shows the client's logo, policy or terms (OIDC Dynamic Client Registration 1.0 §2).
+  for (const module of ['oidcc-registration-logo-uri', 'oidcc-registration-policy-uri', 'oidcc-registration-tos-uri']) {
+    overrides[module] = {
+      browser: [{
+        match: issuer + '/authorize*',
+        tasks: [{ task: 'Expect the login page', match: issuer + '/login*', commands: [screenshot('Login')] }],
+      }],
+    };
+  }
+  if (logout) {
+    // Without a redirect, the OP asks before logging out and then shows that the user is logged out (RP-Initiated Logout 1.0 §3, §4).
+    const loggedOut: BrowserEntry = {
+      match: issuer + '/logout*',
+      tasks: [
+        {
+          task: 'Confirm logout', optional: true, match: issuer + '/logout*',
+          commands: [['click', 'css', "form[action='/logout/approve'] button"]],
+        },
+        { task: 'Expect the logged out page', match: issuer + '/logout*', commands: [screenshot('Logged out')] },
+      ],
+    };
+    for (const name of [
+      'bad-post-logout-redirect-uri',
+      'query-added-to-post-logout-redirect-uri',
+      'modified-id-token-hint',
+      'bad-id-token-hint',
+      'no-id-token-hint',
+      'no-params',
+      'no-post-logout-redirect-uri',
+      'only-state',
+    ]) overrides['oidcc-rp-initiated-logout-' + name] = { browser: [login, loggedOut] };
+  }
+  return overrides;
+}
+
 /** Glob match on the plan id ("basic", "dynamic-3", "rp-initiated-logout-*"). */
 export function matches(id: string, patterns: string[]): boolean {
   return patterns.some(pattern => new RegExp('^' + pattern.split('*').map(part =>
@@ -114,6 +180,7 @@ async function main() {
       for (const key of ['client', 'client2', 'client_secret_post']) mask(config[key]?.client_secret);
       const issuer = new URL(config.server.discoveryUrl).origin;
       config.browser = browserFor(issuer, password, profile === 'logout');
+      config.override = { ...config.override, ...overridesFor(issuer, password, profile === 'logout') };
       const file = path.join(out, entry.file);
       writeFileSync(file, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
       runs.push({ runner: entry.runner, file, profile, id });

@@ -42,4 +42,4 @@
 - `profiles`（例: `oidc,logout`）と `plans`（プラン ID の glob。例: `config,basic,dynamic-*`）で対象を絞れる。
 - 事前に、スイートの **Tokens** 画面で API トークンを発行し、リポジトリの Secret `CONFORMANCE_TOKEN` に登録する。`CLOUDFLARE_API_TOKEN` と `OP_STATE_KEY` はデプロイと同じものを使う。
 - シークレットの値は Actions のログでマスクし、設定ファイルはジョブの終わりに削除する。成果物としてはアップロードしない。
-- 画像の提出が必要なモジュールは REVIEW のまま残る。認定の申請前にスイートの画面で証跡を追加する。
+- OP のエラーページやログイン画面、ログアウト完了画面で終わるモジュールは、スイートがその画面のスクリーンショットを画像の欄に添付する（`scripts/conformance.ts` の `overridesFor()`）。添付した画像は、認定の申請前にスイートの画面で確かめる。

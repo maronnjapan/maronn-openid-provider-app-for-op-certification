@@ -23,7 +23,7 @@ jobs:
           RUN_ID: ${{ inputs.run_id }}
         run: |
           job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --jq '.jobs[0].id')
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > run.log
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > run.log
       - name: Download the screenshots
         env:
           CONFORMANCE_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}

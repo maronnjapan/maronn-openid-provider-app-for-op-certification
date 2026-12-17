@@ -141,18 +141,14 @@ jobs:
           flags=(--runner-exit "$RUNNER_EXIT")
           if [ "$ROTATE_KEYS" != false ]; then flags+=(--rotate-keys); fi
           PYTHONPATH="$RUNNER_TEMP/suite/scripts" python scripts/conformance-followup.py --log "$RUNNER_TEMP/run.log" "${flags[@]}"
-      - name: Print one screen capture of each kind of module
+      - name: Print the screen captures
         if: always() && inputs.real_browser && hashFiles('real-browser/index.json') != ''
         run: |
           python - <<'PY'
           import base64, json
-          seen = set()
           for module in json.load(open('real-browser/index.json')):
               for capture in module['captures']:
-                  if module['name'] in seen:
-                      continue
-                  seen.add(module['name'])
-                  print('CAPTURE', module['name'], base64.b64encode(open('real-browser/' + capture['file'], 'rb').read()).decode())
+                  print('CAPTURE', capture['file'], base64.b64encode(open('real-browser/' + capture['file'], 'rb').read()).decode())
           PY
       - uses: actions/upload-artifact@v4
         if: always() && inputs.real_browser && hashFiles('real-browser/index.json') != ''

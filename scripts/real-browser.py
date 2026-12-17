@@ -192,10 +192,7 @@ class Module:
                 return
             raise RuntimeError('no image placeholder to fill')
         await page.bring_to_front()
-        await asyncio.sleep(1)  # let the window finish painting
-        with mss.mss(display=':%d' % self.display) as screen:
-            shot = screen.grab(screen.monitors[0])
-        picture = Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
+        picture = await self.grab()
         for quality in (90, 80, 70, 55, 40):
             data = io.BytesIO()
             picture.save(data, 'JPEG', quality=quality)
@@ -210,6 +207,20 @@ class Module:
             f.write(jpeg)
         self.captures.append({'file': name, 'url': page.url, 'expected': expected, 'placeholder': placeholder})
         print('%s %s: uploaded a capture of %s (%d KB)' % (self.id, self.name, page.url.split('?')[0], len(jpeg) // 1024), flush=True)
+
+
+    async def grab(self):
+        """The whole screen, once the browser window has painted its toolbar and the page."""
+        for _ in range(30):
+            await asyncio.sleep(0.5)
+            with mss.mss(display=':%d' % self.display) as screen:
+                shot = screen.grab(screen.monitors[0])
+            picture = Image.frombytes('RGB', shot.size, shot.bgra, 'raw', 'BGRX')
+            toolbar = picture.crop((0, 0, WIDTH, 80)).convert('L').getextrema()
+            content = picture.crop((0, 100, WIDTH // 2, 400)).convert('L').getextrema()
+            if toolbar[0] != toolbar[1] and content[0] != content[1]:
+                return picture
+        raise RuntimeError('the browser window did not paint within 15 seconds')
 
 
 def html_escape(value):

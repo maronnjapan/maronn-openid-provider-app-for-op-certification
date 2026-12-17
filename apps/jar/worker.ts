@@ -56,5 +56,9 @@ export default worker((app, env) => {
       headers: { 'Cache-Control': 'no-store', 'x-fapi-interaction-id': request.headers.get('x-fapi-interaction-id') || crypto.randomUUID() },
     });
   });
-  applyOidc(app, { config, signingKeyProvider: createSigningKeyProvider(env.SIGNING_KEY), dpopNonceSecret: env.DPOP_NONCE_SECRET });
+  // Ask for consent on every authorization and store none. The OIDF user-rejects test logs in with
+  // the first client, denies consent, then sends the second client through the same session: with a
+  // consent stored by an earlier test, the second client would get a code without a consent page to deny.
+  const consentResolver = { hasConsent: async () => false };
+  applyOidc(app, { config, signingKeyProvider: createSigningKeyProvider(env.SIGNING_KEY), dpopNonceSecret: env.DPOP_NONCE_SECRET, consentResolver });
 });

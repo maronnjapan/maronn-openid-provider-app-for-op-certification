@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mtlsRequestOf } from '../generated/sp/features/mtls/request.js';
-import { readClientCertificate } from '../generated/sp/features/mtls/certificate.js';
-import { presentsRegisteredSubject } from '../generated/sp/features/mtls/subject.js';
+import { mtlsRequestOf } from '../apps/sp/src/features/mtls/request.js';
+import { readClientCertificate } from '../apps/sp/src/features/mtls/certificate.js';
+import { presentsRegisteredSubject } from '../apps/sp/src/features/mtls/subject.js';
 
 const verified = {
   certPresented: '1', certVerified: 'SUCCESS', certRevoked: '0',

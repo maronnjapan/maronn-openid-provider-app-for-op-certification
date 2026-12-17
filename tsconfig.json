@@ -13,5 +13,5 @@
     "types": ["@cloudflare/workers-types", "node"],
     "noEmit": true
   },
-  "include": ["src", "scripts", "generated", "tests", "cloudflare.config.ts", "wrangler.config.ts"]
+  "include": ["apps", "scripts", "tests", "cloudflare.config.ts", "wrangler.config.ts"]
 }

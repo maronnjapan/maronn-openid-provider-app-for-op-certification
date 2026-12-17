@@ -37,17 +37,30 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Typecheck the six providers from this commit
         run: pnpm run typecheck
+      - name: Check that each app installs and typechecks on its own
+        shell: bash
+        run: |
+          for app in apps/*; do
+            echo "Checking $app without the other apps or the root node_modules"
+            isolated=$(mktemp -d)
+            git archive "HEAD:$app" | tar -x -C "$isolated"
+            (
+              cd "$isolated"
+              pnpm install --frozen-lockfile --ignore-scripts
+              pnpm run typecheck
+            )
+          done
       - run: pnpm test
       - name: Check all six Workers with cf deploy --dry-run
         run: pnpm run deploy --dry-run
       - name: Verify and link the checked-in provider sources
         run: |
-          changes=$(git status --porcelain --untracked-files=all -- generated/)
+          changes=$(git status --porcelain --untracked-files=all -- apps/)
           if [ -n "$changes" ]; then
             printf '%s\n' "$changes"
             exit 1
           fi
-          printf 'Provider sources at [%s](%s/%s/tree/%s/generated)\n\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Provider sources at [%s](%s/%s/tree/%s/apps)\n\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
       - name: Deploy and verify all six Workers or rotate the OIDC key
         if: github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
         env:

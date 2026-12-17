@@ -1,0 +1,22 @@
+{
+  "name": "maronn-oidc-local",
+  "main": "worker.ts",
+  "compatibility_date": "2026-10-15",
+  "workers_dev": false,
+  "preview_urls": false,
+  "dev": {
+    "ip": "127.0.0.1",
+    "port": 8787,
+    "inspector_port": 9231
+  },
+  "vars": {
+    "ISSUER": "http://127.0.0.1:8787"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "maronn-oidc-local",
+      "database_id": "00000000-0000-4000-8000-000000000001"
+    }
+  ]
+}

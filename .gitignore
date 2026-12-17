@@ -39,8 +39,8 @@ lerna-debug.log*
 # misc
 .DS_Store
 
-# Keep the six customized providers under version control. Ignore temporary CLI output.
-/generated/.build-*/
+# Temporary CLI output
+/.build-*/
 
 # Local cf build output
 .cloudflare/

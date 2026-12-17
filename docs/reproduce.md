@@ -1,6 +1,6 @@
 # 認定試験に使う 6 アプリの再現手順
 
-公開した Worker のソースは、このリポジトリの [generated/](../generated/) にある。アプリを動かす共通処理は [src/](../src/)、適用するデータベースの変更は [migrations/](../migrations/) にある。CI はコミット内のファイルを型検査・テストし、[cloudflare.config.ts](../cloudflare.config.ts) でプロファイルごとに `generated/<worker>/worker.ts` を指定してバンドルする。
+[apps/](../apps/) の下に 6 つのアプリがある。各フォルダに起動コード、OP のソース、Cloudflare 連携、ローカル用の設定と依存関係をまとめた。CI はコミット内のファイルを型検査・テストし、[cloudflare.config.ts](../cloudflare.config.ts) で `apps/<アプリ名>/worker.ts` を指定してバンドルする。公開時の [D1 マイグレーション](../migrations/) と認定用の一括デプロイ処理はリポジトリ直下にある。
 
 ## 1. 公開時と同じコミットを取得する
 
@@ -23,18 +23,36 @@ pnpm install --frozen-lockfile --ignore-scripts
 
 ## 2. GitHub にあるソースで検証する
 
+### 1 アプリだけを起動する場合
+
+手順 1 の最後のインストールを省略し、リポジトリ直下から次を実行する。ここでは `sp` を例にしている。フォルダ内の [README](../apps/sp/README.md) に起動後の確認方法を記載した。
+
+```bash
+cd apps/sp
+pnpm install --frozen-lockfile
+pnpm run typecheck
+pnpm run build
+pnpm run dev
+```
+
+このアプリの配布用コピーは、リポジトリ直下で `git archive --format=zip --output=../sp.zip HEAD:apps/sp` を実行して作成できる。コミットに含まれないローカルの鍵やデータは入らない。CI でも各アプリを単独で取り出し、各フォルダのロックファイルからインストールして型検査する。
+
+### 6 アプリをまとめて確認する場合
+
+手順 1 の依存インストールを済ませ、リポジトリ直下で実行する。
+
 ```bash
 pnpm run typecheck
 pnpm test
 pnpm run deploy --dry-run
-git status --porcelain --untracked-files=all -- generated/
+git status --porcelain --untracked-files=all -- apps/
 ```
 
 6 件の `started locally and passed deployment probes` と `dry-run (6 Workers)` の全行の `OK` を確認する。最後のコマンドに出力がなければ、公開対象のソースは取得時から変わっていない。ローカル試験では一時 D1 と試験用の鍵を使用し、Cloudflare によるクライアント証明書の検証結果を模擬する。公開先の TLS と公式スイートの合否は別途確認する。
 
 ## 3. CLI から同じソースを再現する
 
-この手順は任意で、CI では実行しない。次のコマンドは一時ディレクトリに生成してカスタマイズを適用し、GitHub から取得した 6 ディレクトリと `git diff --no-index` で比較する。比較対象には `.maronn-openid-connect.json`、SQL、各エンドポイント、`worker.ts` も含む。既存のアプリは上書きしない。
+この手順は任意で、CI では実行しない。次のコマンドは一時ディレクトリに生成してカスタマイズを適用し、GitHub から取得した各アプリの `src/`と `git diff --no-index` で比較する。比較対象には `.maronn-openid-connect.json`、SQL、各エンドポイントを含む。`worker.ts` や `cloudflare.ts` など `src/` の外にあるファイルはリポジトリのものをそのまま使う。既存のアプリは上書きしない。
 
 ```bash
 pnpm run generate:check
@@ -48,12 +66,12 @@ pnpm run generate:check
 
 | Worker のソース | 追加引数 | 生成時の設定 |
 |---|---|---|
-| [oidc](../generated/oidc/worker.ts) | `--enable dynamic-client-registration` | [設定](../generated/oidc/.maronn-openid-connect.json) |
-| [logout](../generated/logout/worker.ts) | `--enable rp-initiated-logout,session-management,frontchannel-logout,backchannel-logout` | [設定](../generated/logout/.maronn-openid-connect.json) |
-| [sp](../generated/sp/worker.ts) | `--fapi2 --scope accounts` | [設定](../generated/sp/.maronn-openid-connect.json) |
-| [jar](../generated/jar/worker.ts) | `--fapi2 --scope accounts --enable request-object` | [設定](../generated/jar/.maronn-openid-connect.json) |
-| [jarm](../generated/jarm/worker.ts) | `--fapi2 --scope accounts --enable jarm` | [設定](../generated/jarm/.maronn-openid-connect.json) |
-| [both](../generated/both/worker.ts) | `--fapi2 --scope accounts --enable request-object,jarm` | [設定](../generated/both/.maronn-openid-connect.json) |
+| [oidc](../apps/oidc/worker.ts) | `--enable dynamic-client-registration` | [設定](../apps/oidc/src/.maronn-openid-connect.json) |
+| [logout](../apps/logout/worker.ts) | `--enable rp-initiated-logout,session-management,frontchannel-logout,backchannel-logout` | [設定](../apps/logout/src/.maronn-openid-connect.json) |
+| [sp](../apps/sp/worker.ts) | `--fapi2 --scope accounts` | [設定](../apps/sp/src/.maronn-openid-connect.json) |
+| [jar](../apps/jar/worker.ts) | `--fapi2 --scope accounts --enable request-object` | [設定](../apps/jar/src/.maronn-openid-connect.json) |
+| [jarm](../apps/jarm/worker.ts) | `--fapi2 --scope accounts --enable jarm` | [設定](../apps/jarm/src/.maronn-openid-connect.json) |
+| [both](../apps/both/worker.ts) | `--fapi2 --scope accounts --enable request-object,jarm` | [設定](../apps/both/src/.maronn-openid-connect.json) |
 
 ### CLI の出力から変更した箇所を確認する
 
@@ -62,28 +80,27 @@ pnpm run generate:check
 ```bash
 raw=$(mktemp -d)
 pnpm exec maronn-oidc generate hono --db sql --fapi2 --scope accounts -o "$raw/sp"
-git diff --no-index --stat -- "$raw/sp" generated/sp
+git diff --no-index --stat -- "$raw/sp" apps/sp/src
 ```
 
 [customize.ts](../scripts/lib/customize.ts) は次の順で生成物を変更する。
 
-1. 全アプリの `db/instance.ts` から [D1 接続処理](../src/database.ts) を参照する。生成された SQL ストアはそのまま使う。`db/schema.sql` と公開時の [D1 マイグレーション](../migrations/) は用途が異なる。公開時はマイグレーションを順番に適用する。
-2. [workers/](../workers/) の `oidc.ts`、`logout.ts`、`fapi.ts` のいずれかを `worker.ts` として配置する。FAPI の 4 件は同じ起動処理を使い、JAR と JARM の有効化は上表の CLI 引数で決まる。
-3. FAPI では [静的クライアントの主体 DN 照合](../patches/static-subject-dn.patch) を適用する。`features/mtls/certificate.ts` の元の実装を `rfc9440.ts` に残し、`request.ts` と `certificate.ts` から [Cloudflare の検証済み情報を読み取る処理](../src/mtls.ts) を参照する。`GET /accounts` は生成されたトークンストア、DPoP、証明書束縛の検査を使う。
-4. Workers の型に合うよう、FAPI の DPoP と Logout の Web API 呼び出しを調整する。想定していた置換箇所が消えた場合やパッチを適用できない場合は生成を中断する。
+1. 全アプリの `db/instance.ts` から [D1 接続処理](../apps/sp/cloudflare.ts) を参照する。生成された SQL ストアはそのまま使う。`db/schema.sql` と公開時の [D1 マイグレーション](../migrations/) は用途が異なる。公開時はマイグレーションを順番に適用する。
+2. FAPI では [静的クライアントの主体 DN 照合](../patches/static-subject-dn.patch) を適用する。`features/mtls/certificate.ts` の元の実装を `rfc9440.ts` に残し、`request.ts` と `certificate.ts` から [Cloudflare の検証済み情報を読み取る処理](../apps/sp/mtls.ts) を参照する。`GET /accounts` は生成されたトークンストア、DPoP、証明書束縛の検査を使う。
+3. Workers の型に合うよう、FAPI の DPoP と Logout の Web API 呼び出しを調整する。想定していた置換箇所が消えた場合やパッチを適用できない場合は生成を中断する。
 
 ## 4. アプリを更新する場合
 
-この操作は `generated/<worker>/` の 6 ディレクトリを置き換える。手作業で加えた変更が残っていない作業ツリーで実行する。修正内容に応じて `scripts/lib/profiles.ts`、`workers/`、`scripts/lib/customize.ts`、`patches/` を編集する。CLI やコアを更新する場合は依存バージョンとロックファイルも更新する。
+`pnpm run generate` は `apps/<アプリ名>/src/` を置き換える。`src/` 内の差分を確認し、再適用が必要な変更を `scripts/lib/profiles.ts`、`scripts/lib/customize.ts`、`patches/` に反映してから実行する。`pnpm run generate sp` と `pnpm run generate:check sp` なら `sp` のみに絞れる。各アプリの `worker.ts`、`cloudflare.ts`、`local.ts`、`mtls.ts`、設定ファイルはそのまま残る。CLI やコアを更新する場合は、ルートと対象アプリの依存バージョンおよびロックファイルも確認する。
 
 ```bash
 pnpm run generate
 pnpm run generate:check
-git status --short --untracked-files=all -- generated/
-git diff --stat -- generated/
+git status --short --untracked-files=all -- apps/
+git diff --stat -- apps/
 pnpm run typecheck
 pnpm test
 pnpm run deploy --dry-run
 ```
 
-新規ファイルも含めて差分を確認し、生成元の変更と `generated/` の完成版を同じコミットに含める。`.deploy/`、`.dev.vars`、`.cloudflare/`、鍵、証明書、試験プランの秘密値は含めない。公開方法は [README のセットアップ](../README.md#デプロイのセットアップ) を参照。
+新規ファイルも含めて差分を確認し、生成元の変更と `apps/` の完成版を同じコミットに含める。`.deploy/`、`.dev.vars`、`.cloudflare/`、鍵、証明書、試験プランの秘密値は含めない。公開方法は [README のセットアップ](../README.md#デプロイのセットアップ) を参照。

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import type { ClientRegistration as OidcClient } from '../../generated/oidc/config.js';
-import type { ClientRegistration as LogoutClient } from '../../generated/logout/config.js';
-import type { ClientRegistration as FapiClient } from '../../generated/both/config.js';
-import { registerClient } from '../../generated/oidc/db/clients.js';
-import { registerUser } from '../../generated/oidc/db/users.js';
+import type { ClientRegistration as OidcClient } from '../../apps/oidc/src/config.js';
+import type { ClientRegistration as LogoutClient } from '../../apps/logout/src/config.js';
+import type { ClientRegistration as FapiClient } from '../../apps/both/src/config.js';
+import { registerClient } from '../../apps/oidc/src/db/clients.js';
+import { registerUser } from '../../apps/oidc/src/db/users.js';
 import { createStatementRecorder, testUserClaims } from './seed.js';
 import { publicKey, secret, signingKey, type ClientCertificate, type DeploymentCredentials, type SigningJwk } from './credentials.js';
 import { type Profile } from './profiles.js';

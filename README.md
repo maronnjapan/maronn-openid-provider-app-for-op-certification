@@ -2,20 +2,38 @@
 
 [OpenID Providers & Profiles](https://openid.net/certification/certified-openid-providers-profiles/) の 3rd Party-Init OP を除く 6 項目、[Logout Profiles](https://openid.net/certification/certified-openid-providers-for-logout-profiles/) の 4 項目、[FAPI 2.0 Security Profile Final / Message Signing Final](https://openid.net/certification/certified-fapi-2-0-op-security-profile-final-message-signing-final/) の 11 項目を対象とする。認定表の項目と試験プランは一対一ではなく、同一の OP 設定で受けられるプランは一つの Worker にまとめた。
 
-| Worker | 試験対象 | 生成するプラン数 |
-|---|---|---:|
-| [`oidc`](generated/oidc/worker.ts) | Basic、Implicit、Hybrid、Config、Dynamic、Form Post | 13 |
-| [`logout`](generated/logout/worker.ts) | RP-Initiated、Session Management、Front-Channel、Back-Channel | 24 |
-| [`sp`](generated/sp/worker.ts) | FAPI 2.0 Security Profile、OpenID Connect、Client Credentials | 12 |
-| [`jar`](generated/jar/worker.ts) | Message Signing の JAR | 8 |
-| [`jarm`](generated/jarm/worker.ts) | Message Signing の JARM | 8 |
-| [`both`](generated/both/worker.ts) | Message Signing の JAR と JARM の併用 | 8 |
+| アプリ | 試験対象 | プラン数 | ローカルポート |
+|---|---|---:|---:|
+| [`oidc`](apps/oidc/) | Basic、Implicit、Hybrid、Config、Dynamic、Form Post | 13 | 8787 |
+| [`logout`](apps/logout/) | RP-Initiated、Session Management、Front-Channel、Back-Channel | 24 | 8788 |
+| [`sp`](apps/sp/) | FAPI 2.0 Security Profile、OpenID Connect、Client Credentials | 12 | 8789 |
+| [`jar`](apps/jar/) | Message Signing の JAR | 8 | 8790 |
+| [`jarm`](apps/jarm/) | Message Signing の JARM | 8 | 8791 |
+| [`both`](apps/both/) | Message Signing の JAR と JARM の併用 | 8 | 8792 |
 
 - Dynamic と各 Logout プランは `code`、`id_token`、`id_token token`、`code id_token`、`code token`、`code id_token token` に対応。Form Post は Basic、Implicit、Hybrid の 3 プランを使う。
 - FAPI では認証方式の `tls_client_auth` / `private_key_jwt` とトークンの束縛方式の mTLS / DPoP を独立に選び、各組み合わせで OpenID Connect と OAuth を用意する。Client Credentials は OAuth の 4 通り。全 73 プランの定義は [plans.ts](scripts/lib/plans.ts) にある。
 - 認定試験専用。動的登録を公開し、通常の OIDC と Logout で confidential client の PKCE 省略を許可する。OIDC では署名なし Request Object も許可する。実利用者の情報や業務用クライアントを登録しない。
 
 **認定担当者向け**　上表の Worker 名から、実際にバンドルする各アプリのソースを参照できる。[コミットの取得、ローカル試験、CLI からの再現手順](docs/reproduce.md)には、生成時の引数と生成後に加えた変更を記載した。インストール時や CI でのアプリ再生成は行わない。
+
+## アプリを単独で起動する
+
+[apps/](apps/) 内の各フォルダが独立したアプリになっている。使いたいフォルダだけを取り出しても起動できる。Node.js 24.22.0 と pnpm 11.25.0 を用意する。以下は `sp` の例。
+
+```bash
+cd apps/sp
+pnpm install --frozen-lockfile
+pnpm run dev
+```
+
+別のターミナルから `curl -fsS http://127.0.0.1:8789/.well-known/openid-configuration` を実行し、`issuer` を確認する。各アプリの起動ポートは上表のとおり。フォルダだけをコピーした場合はその中で `pnpm install` から実行する。リポジトリ直下でのインストールや CLI の実行、Cloudflare のアカウントは不要。
+
+- [worker.ts](apps/sp/worker.ts) が公開時にも使う起動コード。[src/](apps/sp/src/) 内に CLI で作成した OP があり、[cloudflare.ts](apps/sp/cloudflare.ts) が D1 に接続し、[signing-key.ts](apps/sp/signing-key.ts) が署名鍵を読み込む。
+- [local.ts](apps/sp/local.ts) が各アプリ専用のローカル D1、開発用ユーザー、`local-client` と鍵を準備する。各フォルダの README にログイン方法やクライアント設定を記載した。`.dev.vars` と `.wrangler/` は共有しない。
+- FAPI は各フォルダの [mtls.ts](apps/sp/mtls.ts) が Cloudflare の検証済み情報を受け取る。ローカルの HTTP 接続では証明書検証を模擬しない。認定用の mTLS は公開後に確認する。
+
+以下の設定と一括デプロイのコマンドはリポジトリ直下で実行する。
 
 ## デプロイのセットアップ
 
@@ -231,7 +249,7 @@ GitHub Actions の **Summary → deploy (6 Workers)** に表示されたホス�
 2. **mTLS の対象** — **SSL/TLS → [Client Certificates](https://dash.cloudflare.com/?to=/:account/:zone/ssl-tls/client-certificates) → Hosts → Edit** を開く。このアプリ用に `mtls-` で始まる 4 件だけが追加されたことを確認する。通常ホストも追加すると、ログイン時にブラウザーが証明書の選択を求めることがある。既存の他サービスのホストは削除しない。
 3. **試験用クライアント証明書** — スクリプトが鍵と署名要求（CSR）を生成し、[Cloudflare 管理 CA](https://developers.cloudflare.com/ssl/client-certificates/enable-mtls/) から有効期間 365 日の証明書を取得する。Conformance Suite には[生成したプラン設定](#conformance-suite-で使う)の `mtls` / `mtls2` で渡す。ブラウザーへのインポートは不要。残り 7 日未満の証明書は次の `deploy` で更新されるので、更新後はプラン設定を再取得する。
 
-ホストの関連付けだけでは、証明書のない通信をすべて遮断する WAF ルールは作成されない。[Worker](src/mtls.ts) は Cloudflare が `request.cf.tlsClientAuth` に設定した検証結果を使う。証明書が提示済み・検証成功・失効なしの場合に限り、登録情報やトークンとの照合に Subject DN と SHA-256 フィンガープリントを使う。証明書を転送する HTTP ヘッダーの設定は不要。
+ホストの関連付けだけでは、証明書のない通信をすべて遮断する WAF ルールは作成されない。[Worker](apps/sp/mtls.ts) は Cloudflare が `request.cf.tlsClientAuth` に設定した検証結果を使う。証明書が提示済み・検証成功・失効なしの場合に限り、登録情報やトークンとの照合に Subject DN と SHA-256 フィンガープリントを使う。証明書を転送する HTTP ヘッダーの設定は不要。
 
 ### 接続を確認する
 
@@ -293,7 +311,7 @@ Dynamic OP の `oidcc-server-rotate-keys` が鍵の切り替えを要求した�
 
 ## CLI による生成とアプリ側の変更
 
-[認定試験に使う 6 アプリの再現手順](docs/reproduce.md)に、`@maronn-openid-connect/cli@0.23.0` の引数と [customize.ts](scripts/lib/customize.ts) の適用内容をまとめた。`pnpm run generate:check` は一時ディレクトリに再生成して [generated/](generated/) と比較する。`pnpm run generate` はアプリを更新するときだけローカルで実行し、生成元と完成版を一緒にコミットする。
+[認定試験に使う 6 アプリの再現手順](docs/reproduce.md)に、`@maronn-openid-connect/cli@0.23.0` の引数と [customize.ts](scripts/lib/customize.ts) の適用内容をまとめた。`pnpm run generate:check` は一時ディレクトリに再生成し、各 `apps/<アプリ名>/src/` と比較する。`pnpm run generate sp` のように指定すれば、対象アプリの `src/` だけを更新できる。`worker.ts` や `local.ts` は上書きしない。
 
 TLS 終端、証明書チェーンと失効の検証は Cloudflare に任せる。アプリは `request.cf.tlsClientAuth` に提示・検証成功・未失効のフラグ、主体 DN、SHA-256 指紋がそろった場合だけ、その値を登録クライアントとトークンの照合に使う。外部の `Client-Cert` や転送ヘッダーを信頼しない。証明書の発行時には OpenSSL で鍵と CSR を作成し、発行された証明書から登録用の主体 DN を読み取る。
 
@@ -310,6 +328,6 @@ pnpm run deploy --dry-run
 
 `--dry-run` はクラウドの認証情報を必要とせず、仮のホスト名と秘密値で各バンドルを検証する。[ローカル起動試験](scripts/lib/smoke.ts) では各アプリ専用の一時 D1 に `cf d1 migrations apply --local` を 2 回実行し、各マイグレーションが 1 度だけ適用されたことを確認する。同じ D1 を使って各ビルドを Miniflare 上で起動し、試験データを登録して公開時と同じ確認を行う。ここでの TLS 検証結果は模擬値を使う。
 
-ローカルで単体の OIDC Worker を起動する場合は `pnpm run setup:local` の後に `pnpm run dev` を実行する。従来の単体用 `pnpm run deploy:basic` と `pnpm run destroy` は `wrangler.jsonc` の構成専用で、上記の 6 Worker は対象外。
+リポジトリ直下に残している従来の OIDC 用 `pnpm run setup:local`、`pnpm run dev`、`pnpm run deploy:basic` と `pnpm run destroy` は `wrangler.jsonc` の構成専用で、上記の 6 Worker は対象外。
 
 [公式スイートによるローカル試験記録](docs/conformance.md) には実行環境、確認したモジュール、未確認の範囲を記載した。

@@ -3,10 +3,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { isFapi, profiles } from '../scripts/lib/profiles.js';
 
-test('committed providers use the pinned CLI version, selected profiles and current Worker entry points', () => {
+test('each standalone provider pins its own dependencies and matches the selected CLI profile', () => {
   const { devDependencies } = JSON.parse(readFileSync('package.json', 'utf8'));
   for (const profile of profiles) {
-    const dir = 'generated/' + profile;
+    const app = 'apps/' + profile;
+    const dir = app + '/src';
     const fapi = isFapi(profile);
     const config = JSON.parse(readFileSync(dir + '/.maronn-openid-connect.json', 'utf8'));
     assert.equal(config.cliVersion, devDependencies['@maronn-openid-connect/cli'], dir);
@@ -20,8 +21,14 @@ test('committed providers use the pinned CLI version, selected profiles and curr
       assert.equal(config.features.requestObject, profile === 'jar' || profile === 'both', dir);
       assert.equal(config.features.jarm, profile === 'jarm' || profile === 'both', dir);
     }
-    const worker = 'workers/' + (fapi ? 'fapi' : profile) + '.ts';
-    assert.equal(readFileSync(dir + '/worker.ts', 'utf8'), readFileSync(worker, 'utf8'),
-      dir + ' is out of date. Run pnpm run generate and review the diff.');
+    const pkg = JSON.parse(readFileSync(app + '/package.json', 'utf8'));
+    for (const dep of ['hono', '@maronn-openid-connect/core']) {
+      const version = JSON.parse(readFileSync('node_modules/' + dep + '/package.json', 'utf8')).version;
+      assert.equal(pkg.dependencies[dep], version, profile);
+    }
+    const wrangler = JSON.parse(readFileSync(app + '/wrangler.jsonc', 'utf8'));
+    assert.equal(wrangler.main, 'worker.ts');
+    assert.equal(wrangler.vars.ISSUER, 'http://127.0.0.1:' + wrangler.dev.port);
+    assert.equal(!!wrangler.vars.MTLS_ORIGIN, fapi);
   }
 });

@@ -330,7 +330,7 @@ function printTestPlanSetup(issuer: string, inputs: Inputs, result: SeedResult):
   console.log(`\n  テストプランの設定（静的クライアント。Variant に合わせて一方を JSON タブに貼り付ける）`);
   console.log(`\n    server_metadata: discovery（Basic OP / Config OP）`);
   printJson(config({ discoveryUrl: `${issuer}/.well-known/openid-configuration` }));
-  // The same URLs the discovery document advertises (src/oidc-provider/routes/discovery.ts).
+  // The same URLs the discovery document advertises (apps/oidc/src/endpoints/discovery/).
   console.log(`\n    server_metadata: static（Basic OP）`);
   printJson(
     config({

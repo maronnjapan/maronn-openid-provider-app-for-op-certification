@@ -8,7 +8,7 @@ import { createPlans, seedSql, type Target } from '../scripts/lib/plans.js';
 import type { Profile } from '../scripts/lib/profiles.js';
 
 const profile = process.argv[2] as Profile;
-const { default: op } = await import('../generated/' + profile + '/worker.js');
+const { default: op } = await import('../apps/' + profile + '/worker.js');
 const issuer = 'https://op.example.org';
 const mtls = 'https://mtls.example.org';
 const state = createDeploymentCredentials(profile !== 'logout');

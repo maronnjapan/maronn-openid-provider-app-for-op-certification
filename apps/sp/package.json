@@ -1,0 +1,25 @@
+{
+  "name": "maronn-sp-op",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx local.ts && wrangler dev --local",
+    "typecheck": "tsc --noEmit",
+    "build": "wrangler deploy --dry-run"
+  },
+  "dependencies": {
+    "@maronn-openid-connect/core": "0.14.0",
+    "hono": "5.0.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261208.1",
+    "@types/node": "26.6.5",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "wrangler": "4.173.1"
+  },
+  "engines": {
+    "node": "^22.23.0 || ^24.22.0 || ^26.12.0"
+  },
+  "packageManager": "pnpm@11.25.0"
+}

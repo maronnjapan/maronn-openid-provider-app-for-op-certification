@@ -1,6 +1,6 @@
 /**
  * The signing key of the OP: an RS256 private JWK in the SIGNING_KEY Worker
- * secret (src/keys/signing-key.ts). The OP publishes its public part at the
+ * secret (apps/oidc/signing-key.ts). The OP publishes its public part at the
  * JWKS endpoint itself, so the key exists in full only in the secret.
  *
  * A Worker secret cannot be read back, so a key is generated only when the

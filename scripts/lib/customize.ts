@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { isFapi, type Profile } from './profiles.js';
 
 /** Fail generation on an unexpected template instead of silently shipping a partial change. */
@@ -12,8 +12,7 @@ function replaceOnce(path: string, before: string, after: string) {
 /** Apply changes to the temporary output of maronn-oidc, never to the installed package. */
 export function customize(out: string, profile: Profile) {
   const fapi = isFapi(profile);
-  writeFileSync(out + '/db/instance.ts', "export { createDatabase } from '../../../src/database.js';\n");
-  copyFileSync('workers/' + (fapi ? 'fapi' : profile) + '.ts', out + '/worker.ts');
+  writeFileSync(out + '/db/instance.ts', "export { createDatabase } from '../../cloudflare.js';\n");
 
   const features = out + '/features/';
   if (fapi) {
@@ -23,11 +22,11 @@ export function customize(out: string, profile: Profile) {
     // Use the two mTLS extension points. Keep the original thumbprint helper for registered keys.
     const mtls = features + 'mtls/';
     renameSync(mtls + 'certificate.ts', mtls + 'rfc9440.ts');
-    writeFileSync(mtls + 'request.ts', "export { mtlsRequestOf } from '../../../../src/mtls.js';\n");
+    writeFileSync(mtls + 'request.ts', "export { mtlsRequestOf } from '../../../mtls.js';\n");
     writeFileSync(mtls + 'certificate.ts', [
       "import type { ClientCertificate as Certificate } from './rfc9440.js';",
       "export { certificateThumbprintOf } from './rfc9440.js';",
-      "export { readClientCertificate, type MtlsRequestInput } from '../../../../src/mtls.js';",
+      "export { readClientCertificate, type MtlsRequestInput } from '../../../mtls.js';",
       'export type ClientCertificate = Certificate & { readonly subjectDn: string };',
       '',
     ].join('\n'));

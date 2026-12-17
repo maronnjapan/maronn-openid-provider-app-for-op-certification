@@ -4,7 +4,7 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "maronn-openid-provider-app-for-op-certification",
-  "main": "generated/oidc/worker.ts",
+  "main": "apps/oidc/worker.ts",
   "compatibility_date": "2026-10-15",
   "workers_dev": true,
   // issuer と異なるホスト名で OP が公開されないよう、プレビュー URL は無効にする。

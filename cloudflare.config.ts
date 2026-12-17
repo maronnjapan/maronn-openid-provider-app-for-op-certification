@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
 import type { DeployTarget } from './scripts/lib/deploy.js';
 
-// Each mode builds its own generated entry point. The file contains no secrets.
+// Each mode builds its own application entry point. The file contains no secrets.
 export default defineConfig(({ mode }) => {
   if (!mode || !/^[a-z]+$/.test(mode)) throw new Error('Missing provider mode');
   const file = new URL('./.deploy/targets/' + mode + '.json', import.meta.url);
@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => {
     worker: {
       name,
       compatibilityDate: '2026-10-15',
-      entrypoint: './generated/' + profile + '/worker.ts',
+      entrypoint: './apps/' + profile + '/worker.ts',
       workersDev: false,
       previewUrls: false,
       domains: [new URL(issuer).hostname, ...(mtls ? [new URL(mtls).hostname] : [])],

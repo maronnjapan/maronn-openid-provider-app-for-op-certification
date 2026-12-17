@@ -4,12 +4,12 @@ import { database, migrate } from './database.js';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { probe, type Send } from '../scripts/lib/verify.js';
-import type { Env } from '../src/env.js';
+import type { Env } from '../apps/sp/cloudflare.js';
 import { createPlans, seedSql, responseTypes, type Target } from '../scripts/lib/plans.js';
 import { createDeploymentCredentials, signingKey, type DeploymentCredentials } from '../scripts/lib/credentials.js';
-import { SCHEMA_SQL } from '../generated/sp/db/schema.js';
-import { createProviderStores } from '../generated/sp/db/stores.js';
-import { createDatabase } from '../src/database.js';
+import { SCHEMA_SQL } from '../apps/sp/src/db/schema.js';
+import { createProviderStores } from '../apps/sp/src/db/stores.js';
+import { createDatabase } from '../apps/sp/cloudflare.js';
 import type { Context } from 'hono';
 import type { Profile } from '../scripts/lib/profiles.js';
 
@@ -85,7 +85,7 @@ test('migration refuses to discard unknown records', () => {
 });
 
 test('all six OIDC response types, registration across isolates, and overlapping rotation keys', async () => {
-  const { default: op } = await import('../generated/oidc/worker.js');
+  const { default: op } = await import('../apps/oidc/worker.js');
   const db = new DatabaseSync(':memory:');
   migrate(db);
   const state = createDeploymentCredentials(false);
@@ -150,7 +150,7 @@ test('FAPI plans reject a missing mTLS origin before issuing certificates', asyn
 });
 
 test('FAPI client credentials, DPoP and verified mTLS bindings, revocation flags and header spoofing', async () => {
-  const { default: op } = await import('../generated/sp/worker.js');
+  const { default: op } = await import('../apps/sp/worker.js');
   const db = new DatabaseSync(':memory:');
   migrate(db);
   const state = createDeploymentCredentials(true);

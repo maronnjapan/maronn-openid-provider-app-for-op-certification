@@ -58,11 +58,21 @@ export function browserFor(issuer: string, password: string, logout: boolean): B
       tasks: [
         {
           task: 'Confirm logout', optional: true, match: issuer + '/logout*',
-          commands: [['click', 'css', "form[action='/logout/approve'] button"]],
+          commands: [['click', 'css', "form[action='/logout/approve'] button", 'optional']],
         },
         { task: 'Verify Complete', optional: true, match: '*/test/*/post*' },
       ],
     });
+    // The suite's session check page runs the OP's check_session_iframe and moves on to the result by itself (OIDC Session Management 1.0 §3).
+    for (const step of ['second_session', 'session']) {
+      entries.push({
+        match: '*/test/*/' + step + '_verify*',
+        tasks: [{
+          task: 'Check the session', match: '*/test/*/' + step + '_verify*',
+          commands: [['wait', 'contains', step + '_result', 20]],
+        }],
+      });
+    }
   }
   return entries;
 }
@@ -130,7 +140,7 @@ export function overridesFor(issuer: string, password: string, logout: boolean):
       tasks: [
         {
           task: 'Confirm logout', optional: true, match: issuer + '/logout*',
-          commands: [['click', 'css', "form[action='/logout/approve'] button"]],
+          commands: [['click', 'css', "form[action='/logout/approve'] button", 'optional']],
         },
         { task: 'Expect the logged out page', match: issuer + '/logout*', commands: [screenshot('Logged out')] },
       ],

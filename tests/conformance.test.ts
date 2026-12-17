@@ -19,6 +19,8 @@ test('browser automation logs in, approves consent and confirms logout on the pr
   assert.equal(authorize.tasks[1].match, issuer + '/consent*');
   assert.equal(logout.match, issuer + '/logout*');
   assert.equal(browserFor(issuer, 'x', false).length, 1);
+  const sessions = browserFor(issuer, 'x', true).slice(2).map(entry => entry.match);
+  assert.deepEqual(sessions, ['*/test/*/second_session_verify*', '*/test/*/session_verify*']);
 });
 
 test('modules that end on a provider page take a screenshot of it', () => {

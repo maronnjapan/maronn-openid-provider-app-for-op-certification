@@ -39,8 +39,8 @@ lerna-debug.log*
 # misc
 .DS_Store
 
-# CLI output recreated at install time from the pinned npm package
-generated/
+# Keep the six customized providers under version control. Ignore temporary CLI output.
+/generated/.build-*/
 
 # Local cf build output
 .cloudflare/

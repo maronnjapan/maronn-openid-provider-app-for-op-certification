@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { providerTargets, runProviders, planCounts } from '../scripts/lib/deploy.js';
-import { credentialBackup, database, enableMtls, secureHost, selectZone, seedDatabase, type Api } from '../scripts/lib/cloudflare.js';
+import { credentialBackup, database, enableMtls, ensureFapiTls, selectZone, seedDatabase, type Api } from '../scripts/lib/cloudflare.js';
 
 const zone = { id: 'zone', name: 'example.org', account: { id: 'account' } };
 
@@ -41,17 +41,68 @@ test('D1 creation, lookup, read-only mode and repeated mTLS provisioning', async
   assert.deepEqual(hosts, ['existing.example.org', 'mtls.example.org']);
 });
 
-test('TLS restrictions apply only to the certification hostname and fail closed on insecure defaults', async () => {
+function zoneSettings(values: Record<string, unknown>, ignoreWrites = false) {
   const changes: string[] = [];
-  await secureHost((async (path: string, method: string) => { changes.push(method + ' ' + path); }) as Api, zone, 'op.example.org');
-  assert.deepEqual(changes, [
-    'PUT /zones/zone/hostnames/settings/min_tls_version/op.example.org',
-    'PUT /zones/zone/hostnames/settings/ciphers/op.example.org',
-  ]);
-  await assert.rejects(secureHost((async (_path: string, method: string) => {
-    if (method === 'PUT') throw new Error('Not permitted');
-    return { value: '1.0' };
-  }) as Api, zone, 'op.example.org'), /Advanced Certificate Manager/);
+  const api = (async (path: string, method = 'GET', body?: { value: string }) => {
+    const match = /^\/zones\/zone\/settings\/(min_tls_version|tls_1_3|ciphers)$/.exec(path);
+    assert.ok(match, 'Unexpected Cloudflare call: ' + path);
+    const setting = match[1];
+    if (method === 'PATCH') {
+      changes.push(setting + '=' + body!.value);
+      if (!ignoreWrites) values[setting] = body!.value;
+    } else {
+      assert.equal(method, 'GET');
+    }
+    assert.ok(Object.hasOwn(values, setting), 'Unexpected setting: ' + setting);
+    return { value: values[setting] };
+  }) as Api;
+  return { api, changes };
+}
+
+test('default TLS check accepts TLS 1.3 or restricted TLS 1.2 without hostname APIs or zone changes', async () => {
+  for (const values of [
+    { min_tls_version: '1.3', tls_1_3: 'on' },
+    { min_tls_version: '1.3', tls_1_3: 'zrt' },
+    { min_tls_version: '1.2', ciphers: ['ECDHE-ECDSA-AES128-GCM-SHA256', 'ECDHE-RSA-AES256-GCM-SHA384'] },
+  ]) {
+    const { api, changes } = zoneSettings(values);
+    await ensureFapiTls(api, zone);
+    assert.deepEqual(changes, []);
+  }
+});
+
+test('a normal deployment refuses insecure or unknown TLS settings before modifying the zone', async () => {
+  for (const values of [
+    { min_tls_version: '1.0' }, { min_tls_version: '1.1' }, { min_tls_version: null },
+    { min_tls_version: '1.2', ciphers: [] },
+    { min_tls_version: '1.2', ciphers: ['ECDHE-RSA-AES128-GCM-SHA256', 'AES128-SHA'] },
+    { min_tls_version: '1.3', tls_1_3: 'off' },
+    { min_tls_version: '1.3', tls_1_3: null },
+  ]) {
+    const { api, changes } = zoneSettings(values);
+    await assert.rejects(ensureFapiTls(api, zone), /FAPI|確認できません/);
+    assert.deepEqual(changes, []);
+  }
+});
+
+test('zone-wide TLS changes require the exact zone name and are idempotent', async () => {
+  const { api, changes } = zoneSettings({ min_tls_version: '1.0', tls_1_3: 'off' });
+  for (const wrong of ['', 'example.org.evil', 'https://example.org', 'other.org']) {
+    await assert.rejects(ensureFapiTls(api, zone, wrong), /一致しません/);
+  }
+  assert.deepEqual(changes, []);
+  await ensureFapiTls(api, zone, zone.name);
+  await ensureFapiTls(api, zone, zone.name);
+  await ensureFapiTls(api, zone);
+  assert.deepEqual(changes, ['tls_1_3=on', 'min_tls_version=1.3']);
+});
+
+test('verify TLS 1.3 before raising the minimum and check the new minimum before publishing', async () => {
+  for (const toggle of ['off', 'on']) {
+    const { api, changes } = zoneSettings({ min_tls_version: '1.2', tls_1_3: toggle }, true);
+    await assert.rejects(ensureFapiTls(api, zone, zone.name), /変更を確認できません/);
+    assert.deepEqual(changes, [toggle === 'off' ? 'tls_1_3=on' : 'min_tls_version=1.3']);
+  }
 });
 
 test('credential backup reads existing ciphertext, encrypts updates and rejects the wrong worker', async () => {

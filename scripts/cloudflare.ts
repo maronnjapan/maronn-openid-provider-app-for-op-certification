@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { parseArgs } from 'node:util';
 import { verify } from './lib/verify.js';
-import { cloudflare, credentialBackup, database, enableMtls, issueCertificate, secureHost, selectZone, seedDatabase } from './lib/cloudflare.js';
+import { cloudflare, credentialBackup, database, enableMtls, issueCertificate, ensureFapiTls, selectZone, seedDatabase } from './lib/cloudflare.js';
 import { withSecretsFile } from './lib/keys.js';
 import { createDeploymentCredentials, signingKey } from './lib/credentials.js';
 import { createPlans, seedSql, type Plan } from './lib/plans.js';
@@ -46,12 +47,14 @@ function planFiles(profile: Profile, plans: Plan[], passwords: Record<string, st
 }
 
 async function main() {
-  const argv = process.argv.slice(2);
-  const readOnly = argv.includes('--plans');
-  const rotate = argv.includes('--rotate-oidc-key');
-  const dry = argv.includes('--dry-run');
-  if (argv.some(arg => !['--dry-run', '--plans', '--rotate-oidc-key'].includes(arg)) ||
-      [readOnly, rotate, dry].filter(Boolean).length > 1) throw new ScriptError('Use --dry-run, --plans or --rotate-oidc-key.');
+  const { values: options } = parseArgs({ options: {
+    'dry-run': { type: 'boolean' }, plans: { type: 'boolean' },
+    'rotate-oidc-key': { type: 'boolean' }, 'tls13-zone': { type: 'string' },
+  } });
+  if (Object.keys(options).length > 1) throw new ScriptError('Use one deployment option at a time.');
+  const readOnly = !!options.plans;
+  const rotate = !!options['rotate-oidc-key'];
+  const dry = !!options['dry-run'];
   const token = process.env.CLOUDFLARE_API_TOKEN;
   if (!dry && !token) throw new ScriptError('CLOUDFLARE_API_TOKEN が必要です。');
   const api = cloudflare(token ?? '');
@@ -61,9 +64,10 @@ async function main() {
   const key = process.env.OP_STATE_KEY || token!;
   const operation: Operation = dry ? 'dry-run' : readOnly ? 'plans' : rotate ? 'rotate-oidc-key' : 'deploy';
   const targets = providerTargets(zone, suite, operation);
+  if (operation === 'deploy') await ensureFapiTls(api, zone, options['tls13-zone']);
   mkdirSync('.deploy/targets', { recursive: true });
   await runProviders(operation, targets, async target => {
-    const { name, profile, issuer, mtls } = target;
+    const { name, profile, mtls } = target;
     const fapi = isFapi(profile);
     const uuid = dry ? randomUUID() : await database(api, zone, name, readOnly || rotate);
     const run = (...args: string[]) => cf(args, zone.account.id, profile, dry);
@@ -113,11 +117,7 @@ async function main() {
         SIGNING_KEY: JSON.stringify(credentials.signing),
         ...(fapi ? { DPOP_NONCE_SECRET: credentials.nonce } : {}),
       }, async file => run('deploy', '--secrets-file', file));
-      if (mtls) {
-        const alias = new URL(mtls).hostname;
-        await enableMtls(api, zone, [alias]);
-        for (const host of [new URL(issuer).hostname, alias]) await secureHost(api, zone, host);
-      }
+      if (mtls) await enableMtls(api, zone, [new URL(mtls).hostname]);
       await verify(target, credentials);
     }
     planFiles(profile, plans, credentials.passwords);

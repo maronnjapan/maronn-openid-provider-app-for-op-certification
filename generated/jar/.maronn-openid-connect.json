@@ -1,0 +1,39 @@
+{
+  "cliVersion": "0.23.0",
+  "preset": "fapi2",
+  "framework": "hono",
+  "features": {
+    "pkce": true,
+    "refreshToken": true,
+    "clientCredentials": true,
+    "introspection": true,
+    "revocation": true,
+    "requestObject": true,
+    "formPostResponseMode": false,
+    "implicitFlow": false,
+    "hybridFlow": false,
+    "oauthAuthorizationServerMetadata": true,
+    "par": true,
+    "tokenExchange": false,
+    "jarm": false,
+    "deviceAuthorizationGrant": false,
+    "idJag": false,
+    "wagDraft02": false,
+    "ciba": false,
+    "jwtIntrospectionResponse": true,
+    "rpInitiatedLogout": false,
+    "backchannelLogout": false,
+    "frontchannelLogout": false,
+    "sessionManagement": false,
+    "dynamicClientRegistration": false,
+    "googleLogin": false,
+    "dpop": true,
+    "mtls": true
+  },
+  "scopes": [
+    "accounts"
+  ],
+  "db": "sql",
+  "steps": null,
+  "endpointOrder": null
+}

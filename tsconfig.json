@@ -10,7 +10,7 @@
     ],
     "jsx": "react-jsx",
     "jsxImportSource": "hono/jsx",
-    "types": ["./worker-configuration.d.ts", "node"],
+    "types": ["@cloudflare/workers-types", "node"],
     "noEmit": true
   },
   "include": ["src", "scripts", "generated", "tests", "cloudflare.config.ts", "wrangler.config.ts"]

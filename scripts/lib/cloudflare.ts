@@ -132,21 +132,41 @@ const ciphers = [
   'ECDHE-ECDSA-AES256-GCM-SHA384', 'ECDHE-RSA-AES256-GCM-SHA384',
 ];
 
-/** Never weaken or replace the security settings of other hosts in the zone. */
-export async function secureHost(api: Api, zone: Zone, host: string) {
-  const zonePath = '/zones/' + zone.id;
-  const base = zonePath + '/hostnames/settings/';
-  for (const [setting, value] of [['min_tls_version', '1.2'], ['ciphers', ciphers]] as const) {
-    try {
-      await api(base + setting + '/' + host, 'PUT', { value });
-    } catch (error) {
-      // A zone without Advanced Certificate Manager may already meet the TLS requirements.
-      const min = await api<{ value: string }>(zonePath + '/settings/min_tls_version');
-      if (min.value === '1.3') continue;
-      const allowed = (await api<{ value: string[] }>(zonePath + '/settings/ciphers')).value;
-      if (min.value !== '1.2' || !allowed?.length || !allowed.every(c => ciphers.includes(c))) {
-        throw new ScriptError(host + ' の TLS 設定には Advanced Certificate Manager と SSL 権限が必要です。' + String(error));
-      }
-    }
+/** FAPI 2.0 §5.2. Check before creating resources, without per-host ACM calls. */
+export async function ensureFapiTls(api: Api, zone: Zone, tls13Zone?: string) {
+  const enable = tls13Zone !== undefined;
+  if (enable && tls13Zone !== zone.name) {
+    throw new ScriptError('--tls13-zone が公開対象のゾーン名と一致しません。TLS 設定は変更していません。');
   }
+  const base = '/zones/' + zone.id + '/settings/';
+  async function read(setting: string) {
+    return (await api<{ value: string }>(base + setting)).value;
+  }
+  async function update(setting: 'min_tls_version' | 'tls_1_3', value: string) {
+    await api(base + setting, 'PATCH', { value });
+    if (await read(setting) !== value) throw new ScriptError(setting + ' の変更を確認できません。再確認してから再実行してください。');
+  }
+
+  const minimum = await read('min_tls_version');
+  if (!['1.0', '1.1', '1.2', '1.3'].includes(minimum)) {
+    throw new ScriptError('Cloudflare の Minimum TLS Version を確認できません。');
+  }
+  if (enable || minimum === '1.3') {
+    const tls13 = await read('tls_1_3');
+    if (!['on', 'off', 'zrt'].includes(tls13)) throw new ScriptError('Cloudflare の TLS 1.3 設定を確認できません。');
+    if (enable) {
+      console.log(zone.name + ' 全体の変更前の設定: tls_1_3=' + tls13 + ', min_tls_version=' + minimum);
+      // Confirm TLS 1.3 is available before refusing all earlier clients.
+      if (tls13 === 'off') await update('tls_1_3', 'on');
+      if (minimum !== '1.3') await update('min_tls_version', '1.3');
+      return;
+    }
+    if (tls13 !== 'off') return;
+  } else if (minimum === '1.2') {
+    const { value } = await api<{ value: string[] }>(base + 'ciphers');
+    if (Array.isArray(value) && value.length && value.every(c => ciphers.includes(c))) return;
+  }
+  throw new ScriptError(zone.name + ' の TLS 設定が FAPI の条件を満たしていません。' +
+    '試験専用ゾーンで TLS 1.3 を有効にし、Minimum TLS Version を 1.3 にしてください。' +
+    'Actions では対象ゾーン全体の変更を許可する場合のみ tls13_zone を指定してください。');
 }

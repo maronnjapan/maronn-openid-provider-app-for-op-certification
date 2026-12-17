@@ -7,9 +7,9 @@
     "setup:local": "tsx scripts/deploy.ts --local",
     "destroy": "tsx scripts/destroy.ts",
     "cf-typegen": "wrangler types --env-interface CloudflareBindings --strict-vars=false",
-    "typecheck": "pnpm run cf-typegen && tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "generate": "tsx scripts/generate.ts",
-    "postinstall": "pnpm run generate",
+    "generate:check": "tsx scripts/generate.ts --check",
     "deploy:basic": "tsx scripts/deploy.ts",
     "plans": "tsx scripts/cloudflare.ts --plans",
     "test": "tsx --test tests/*.test.ts"
@@ -19,6 +19,7 @@
     "hono": "^5.0.1"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "5.20261208.1",
     "@maronn-openid-connect/cli": "0.23.0",
     "@types/node": "^26.6.4",
     "cf": "1.1.0",

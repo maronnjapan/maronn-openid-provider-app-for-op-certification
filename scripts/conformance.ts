@@ -24,6 +24,7 @@ type Command = (string | number)[];
 interface BrowserTask { task: string; match: string; optional?: boolean; commands?: Command[] }
 interface BrowserEntry { match: string; 'match-limit'?: number; tasks: BrowserTask[] }
 interface IndexEntry { name: string; variant: Record<string, string>; runner: string; file: string }
+interface ModuleOverride { browser: BrowserEntry[]; real_browser?: BrowserEntry[] }
 
 const USER = 'test-user';
 
@@ -87,13 +88,13 @@ function screenshot(text: string, optional = false): Command {
  * to the suite. The suite fills each module's image placeholder with a
  * screenshot of that page, as its own CI config does for the reference OP.
  */
-export function overridesFor(issuer: string, password: string, logout: boolean): Record<string, { browser: BrowserEntry[] }> {
+export function overridesFor(issuer: string, password: string, logout: boolean): Record<string, ModuleOverride> {
   const [login] = browserFor(issuer, password, false);
   const page = (match: string, task: string, text: string): BrowserEntry => ({
     match: issuer + match,
     tasks: [{ task, match: issuer + match, commands: [screenshot(text)] }],
   });
-  const overrides: Record<string, { browser: BrowserEntry[] }> = {};
+  const overrides: Record<string, ModuleOverride> = {};
   // The second authorization must show the login page again (OIDC Core 1.0 §3.1.2.1 prompt=login, max_age).
   for (const module of ['oidcc-prompt-login', 'oidcc-max-age-1']) {
     const tasks = login.tasks.map(task => task.task === 'Login'
@@ -166,6 +167,25 @@ export function overridesFor(issuer: string, password: string, logout: boolean):
   return overrides;
 }
 
+/** True when the steps upload a screenshot to the module's image placeholder. */
+function takesScreenshot(entries: BrowserEntry[]): boolean {
+  return entries.some(entry => entry.tasks.some(task => (task.commands ?? []).some(command =>
+    String(command[5] ?? '').startsWith('update-image-placeholder'))));
+}
+
+/**
+ * Hand the screens of the modules that ask for a screenshot to a real browser.
+ * The suite's scripted browser stores only the page source; with this, those
+ * modules get no scripted steps, so the suite asks "the user" to visit each URL,
+ * and scripts/real-browser.py follows the same steps (kept under `real_browser`
+ * in the module config) in a visible Chromium and uploads a capture of the
+ * whole screen, address bar included, to the placeholder.
+ */
+export function withRealBrowser(overrides: Record<string, ModuleOverride>): Record<string, ModuleOverride> {
+  return Object.fromEntries(Object.entries(overrides).map(([module, override]) => [module,
+    takesScreenshot(override.browser) ? { browser: [], real_browser: override.browser } : override]));
+}
+
 /** Glob match on the plan id ("basic", "dynamic-3", "rp-initiated-logout-*"). */
 export function matches(id: string, patterns: string[]): boolean {
   return patterns.some(pattern => new RegExp('^' + pattern.split('*').map(part =>
@@ -190,6 +210,7 @@ async function main() {
     profiles: { type: 'string', default: 'oidc,logout' },
     plans: { type: 'string', default: '*' },
     out: { type: 'string', default: '.deploy/conformance' },
+    'real-browser': { type: 'boolean', default: false },
   } });
   const profiles = values.profiles.split(',').map(p => p.trim()).filter(Boolean) as Profile[];
   for (const profile of profiles) {
@@ -213,7 +234,8 @@ async function main() {
       for (const key of ['client', 'client2', 'client_secret_post']) mask(config[key]?.client_secret);
       const issuer = new URL(config.server.discoveryUrl).origin;
       config.browser = browserFor(issuer, password, profile === 'logout');
-      config.override = { ...config.override, ...overridesFor(issuer, password, profile === 'logout') };
+      const overrides = overridesFor(issuer, password, profile === 'logout');
+      config.override = { ...config.override, ...(values['real-browser'] ? withRealBrowser(overrides) : overrides) };
       const file = path.join(out, entry.file);
       writeFileSync(file, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 });
       runs.push({ runner: entry.runner, file, profile, id });

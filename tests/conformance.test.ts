@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { browserFor, matches, overridesFor } from '../scripts/conformance.js';
+import { browserFor, matches, overridesFor, withRealBrowser } from '../scripts/conformance.js';
 
 test('plan filters match plan ids with globs', () => {
   assert.ok(matches('basic', ['*']));
@@ -51,4 +51,18 @@ test('the reused PAR request_uri module stops at the login page on its first vis
 test('the user-rejects module denies consent', () => {
   const [entry] = overridesFor('https://op.example.org', 'pw', false)['fapi2-security-profile-final-user-rejects-authentication'].browser;
   assert.deepEqual(entry.tasks.find(task => task.task === 'Consent')?.commands, [['click', 'css', 'button[value=deny]']]);
+});
+
+test('with a real browser, the screenshot modules get no scripted steps and keep theirs for real-browser.py', () => {
+  const overrides = overridesFor('https://op.example.org', 'pw', true);
+  const real = withRealBrowser(overrides);
+  for (const module of ['oidcc-prompt-login', 'oidcc-redirect-uri-query-mismatch', 'oidcc-registration-logo-uri',
+    'oidcc-rp-initiated-logout-bad-id-token-hint', 'oidcc-rp-initiated-logout-no-params']) {
+    assert.deepEqual(real[module].browser, []);
+    assert.deepEqual(real[module].real_browser, overrides[module].browser);
+  }
+  for (const module of ['fapi2-security-profile-final-user-rejects-authentication',
+    'fapi2-security-profile-final-par-ensure-reused-request-uri-prior-to-auth-completion-succeeds']) {
+    assert.deepEqual(real[module], overrides[module]);
+  }
 });

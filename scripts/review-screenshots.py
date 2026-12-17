@@ -2,15 +2,18 @@
 """Download the screenshots of the modules a conformance run left for review.
 
 Reads the runner's log of one run of the OIDF conformance workflow, picks the
-modules whose result is REVIEW, and saves, for each, its images from the
-suite's /api/log/{id}/images, together with what the module asked to be shown.
-The output folder holds one PNG per image and index.json / index.md, so the
+modules whose result is REVIEW, and saves, for each, what fills its image
+placeholders on the suite (the image entries of /api/log/{id}): an uploaded image, or the
+page source the suite's scripted browser recorded. The output folder holds
+those files and index.json / index.md, and the log gets the visible text of
+each recorded page next to what the module asked to be shown, so the
 screenshots can be checked against what each module expects.
 
 Environment: CONFORMANCE_SERVER (ends with /), CONFORMANCE_TOKEN.
 Usage: review-screenshots.py <runner log> <output dir>
 """
 import base64
+import html
 import json
 import os
 import re
@@ -27,6 +30,12 @@ def api(path):
         headers={'Authorization': 'Bearer ' + os.environ['CONFORMANCE_TOKEN'], 'Accept': 'application/json'})
     with urllib.request.urlopen(request, timeout=60) as response:
         return json.load(response)
+
+
+def visible_text(page):
+    page = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', page)
+    page = re.sub(r'(?s)<[^>]+>', ' ', page)
+    return re.sub(r'\s+', ' ', html.unescape(page)).strip()
 
 
 def review_modules(log):
@@ -48,14 +57,24 @@ def main():
     for module in modules:
         module['summary'] = summaries.get(module['name'], '')
         module['images'] = []
-        for n, entry in enumerate(api('api/log/{0}/images'.format(module['id'])), 1):
-            image = {'msg': entry.get('msg'), 'placeholder': entry.get('upload'), 'file': None}
+        # /api/log/{id}/images leaves out a placeholder the scripted browser filled (it unsets
+        # "upload" and adds "page_source"), so read the whole log and keep every image entry.
+        entries = [e for e in api('api/log/{0}'.format(module['id']))
+                   if 'img' in e or 'upload' in e or 'page_source' in e]
+        for n, entry in enumerate(entries, 1):
+            image = {'msg': entry.get('msg'), 'placeholder': entry.get('upload'), 'file': None,
+                     'matched': entry.get('matched_regexp'), 'text': None}
+            stem = '{0:02d}-{1:02d}-{2}-{3}'.format(module['plan'], module['index'], module['name'], n)
             data = entry.get('img')
             if data:
-                file = '{0:02d}-{1:02d}-{2}-{3}.png'.format(module['plan'], module['index'], module['name'], n)
-                with open(os.path.join(out, file), 'wb') as f:
+                image['file'] = stem + '.png'
+                with open(os.path.join(out, image['file']), 'wb') as f:
                     f.write(base64.b64decode(data.split(',', 1)[1]))
-                image['file'] = file
+            elif entry.get('page_source'):
+                image['file'] = stem + '.html'
+                with open(os.path.join(out, image['file']), 'w', encoding='utf-8') as f:
+                    f.write(entry['page_source'])
+                image['text'] = visible_text(entry['page_source'])[:400]
             module['images'].append(image)
         lines.append('## [{plan}:{index}] {name}{variant} ({id})'.format(**module))
         lines.append('')
@@ -63,11 +82,15 @@ def main():
         lines.append('')
         for image in module['images']:
             lines.append('- {0}: {1}'.format(image['file'] or 'NO IMAGE', image['msg']))
+            if image['text'] is not None:
+                lines.append('  - matched: {0}'.format(image['matched']))
+                lines.append('  - page: {0}'.format(image['text']))
         lines.append('')
     with open(os.path.join(out, 'index.json'), 'w', encoding='utf-8') as f:
         json.dump(modules, f, ensure_ascii=False, indent=2)
     with open(os.path.join(out, 'index.md'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines))
+    print('\n'.join(lines))
     missing = sum(1 for m in modules for i in m['images'] if not i['file']) + sum(1 for m in modules if not m['images'])
     print('{0} modules for review, {1} images, {2} placeholders without an image'.format(
         len(modules), sum(len(m['images']) for m in modules), missing))

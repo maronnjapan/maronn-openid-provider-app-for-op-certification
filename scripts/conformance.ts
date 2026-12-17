@@ -134,6 +134,20 @@ export function overridesFor(issuer: string, password: string, logout: boolean):
     : task);
   overrides['fapi2-security-profile-final-user-rejects-authentication'] = { browser: [{ ...login, tasks: deny }] };
   if (logout) {
+    // A request the OP cannot trust (no or a bad id_token_hint, a post_logout_redirect_uri that is not registered)
+    // must not be redirected; the OP asks the user whether to log out (RP-Initiated Logout 1.0 §2, §3, §4).
+    // The suite asks for a screenshot of that page, so take it before answering.
+    const confirmation: BrowserEntry = {
+      match: issuer + '/logout*',
+      tasks: [{ task: 'Expect the logout confirmation page', match: issuer + '/logout*', commands: [screenshot('Do you want to log out')] }],
+    };
+    for (const name of [
+      'bad-post-logout-redirect-uri',
+      'query-added-to-post-logout-redirect-uri',
+      'modified-id-token-hint',
+      'bad-id-token-hint',
+      'no-id-token-hint',
+    ]) overrides['oidcc-rp-initiated-logout-' + name] = { browser: [login, confirmation] };
     // Without a redirect, the OP asks before logging out and then shows that the user is logged out (RP-Initiated Logout 1.0 §3, §4).
     const loggedOut: BrowserEntry = {
       match: issuer + '/logout*',
@@ -145,16 +159,9 @@ export function overridesFor(issuer: string, password: string, logout: boolean):
         { task: 'Expect the logged out page', match: issuer + '/logout*', commands: [screenshot('Logged out')] },
       ],
     };
-    for (const name of [
-      'bad-post-logout-redirect-uri',
-      'query-added-to-post-logout-redirect-uri',
-      'modified-id-token-hint',
-      'bad-id-token-hint',
-      'no-id-token-hint',
-      'no-params',
-      'no-post-logout-redirect-uri',
-      'only-state',
-    ]) overrides['oidcc-rp-initiated-logout-' + name] = { browser: [login, loggedOut] };
+    for (const name of ['no-params', 'no-post-logout-redirect-uri', 'only-state']) {
+      overrides['oidcc-rp-initiated-logout-' + name] = { browser: [login, loggedOut] };
+    }
   }
   return overrides;
 }

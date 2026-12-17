@@ -34,6 +34,8 @@ def api(path):
 
 def visible_text(page):
     page = re.sub(r'(?is)<(script|style)[^>]*>.*?</\1>', ' ', page)
+    page = re.sub(r'(?is)<img\b[^>]*\bsrc=["\']([^"\']*)["\'][^>]*>', r' [image: \1] ', page)
+    page = re.sub(r'(?is)<a\b[^>]*\bhref=["\']([^"\']*)["\'][^>]*>', r' [link: \1] ', page)
     page = re.sub(r'(?s)<[^>]+>', ' ', page)
     return re.sub(r'\s+', ' ', html.unescape(page)).strip()
 

@@ -31,7 +31,10 @@ test('modules that end on a provider page take a screenshot of it', () => {
   assert.deepEqual(error.tasks[0].commands, [['wait', 'xpath', '//*', 10, 'Error', 'update-image-placeholder']]);
   const login = overrides['oidcc-prompt-login'].browser[0].tasks[0];
   assert.deepEqual(login.commands?.[0], ['wait', 'xpath', '//*', 10, 'Login', 'update-image-placeholder-optional']);
-  const [, logout] = overrides['oidcc-rp-initiated-logout-bad-id-token-hint'].browser;
+  const [, confirmation] = overrides['oidcc-rp-initiated-logout-bad-id-token-hint'].browser;
+  assert.deepEqual(confirmation.tasks.map(task => task.task), ['Expect the logout confirmation page']);
+  assert.deepEqual(confirmation.tasks[0].commands, [['wait', 'xpath', '//*', 10, 'Do you want to log out', 'update-image-placeholder']]);
+  const [, logout] = overrides['oidcc-rp-initiated-logout-no-params'].browser;
   assert.deepEqual(logout.tasks.map(task => task.task), ['Confirm logout', 'Expect the logged out page']);
   assert.equal(overridesFor(issuer, 'x', false)['oidcc-rp-initiated-logout-no-params'], undefined);
 });

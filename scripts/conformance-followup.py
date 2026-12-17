@@ -6,12 +6,20 @@ conformance.py, which must be on PYTHONPATH):
   * prints the last log entries of every module that failed or did not run to
     completion, so a run in GitHub Actions shows why without opening the suite;
   * with --rotate-keys, runs oidcc-server-rotate-keys again in every plan that
-    has it: it creates each module, waits until all of them have read the OP's
+    has it (the module always fails in the unattended run, because nothing
+    rotates the key while it waits): it creates each module, waits until all of them have read the OP's
     current JWKS, rotates the Dynamic OP's signing key once with
     `pnpm run deploy --rotate-oidc-key`, then starts them. The suite compares the
     JWKS before and after the rotation (OIDC Core 1.0 §10.1.1).
 
-    python scripts/conformance-followup.py --log run.log [--rotate-keys]
+  * with --runner-exit, decides whether the whole run passed: it passes when
+    the runner passed, or when the runner ran every plan to its summary and the
+    only modules that failed were oidcc-server-rotate-keys, which then passed
+    after the rotation. Skipped and REVIEW modules do not fail the run; the
+    runner counts the skips of modules a provider does not support as
+    unexpected only because no expected-skips file is passed to it.
+
+    python scripts/conformance-followup.py --log run.log [--rotate-keys] [--runner-exit N]
 
 Needs CONFORMANCE_SERVER and CONFORMANCE_TOKEN, like run-test-plan.py.
 """
@@ -37,6 +45,26 @@ def failed_modules(log):
         if match:
             found.setdefault(match.group(2), match.group(1))
     return [(name, module_id) for module_id, name in found.items()]
+
+
+def run_passed(log, runner_exit, rotation_passed):
+    """Whether the run passed once the key rotation test was rerun (rotation_passed is None if it was not)."""
+    if runner_exit == 0:
+        return rotation_passed is not False
+    plans = plan_ids(log)
+    finished = len(re.findall(r'Overall totals: ran [0-9]+ test modules', log))
+    if not plans or finished < len(plans):
+        print('The runner stopped before it reported every plan ({} of {})'.format(finished, len(plans)))
+        return False
+    failed = failed_modules(log)
+    others = sorted({name for name, _ in failed if name != ROTATE})
+    if others:
+        print('Modules that failed: ' + ', '.join(others))
+        return False
+    if any(name == ROTATE for name, _ in failed) and not rotation_passed:
+        print(ROTATE + ' failed and was not rerun after a key rotation')
+        return False
+    return True
 
 
 def plan_ids(log):
@@ -105,18 +133,24 @@ async def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--log', required=True)
     parser.add_argument('--rotate-keys', action='store_true')
+    parser.add_argument('--runner-exit', type=int, default=None)
     args = parser.parse_args()
     with open(args.log, encoding='utf-8', errors='replace') as file:
         log = re.sub(r'\x1b\[[0-9;]*m', '', file.read())
     conformance = Conformance(os.environ['CONFORMANCE_SERVER'], os.environ['CONFORMANCE_TOKEN'], verify_ssl=True)
     try:
         await print_failures(conformance, log)
-        ok = True
+        rotation_passed = None
         if args.rotate_keys and ROTATE in log:
-            ok = await rotate_keys(conformance, plan_ids(log), os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            rotation_passed = await rotate_keys(conformance, plan_ids(log), os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     finally:
         await conformance.close_client()
-    return 0 if ok else 1
+    if args.runner_exit is None:
+        return 1 if rotation_passed is False else 0
+    if run_passed(log, args.runner_exit, rotation_passed):
+        print('The run passed')
+        return 0
+    return 1
 
 
 if __name__ == '__main__':

@@ -16,7 +16,7 @@ on:
         type: string
       rotate_keys:
         description: 'After the run, rotate the oidc signing key and rerun oidcc-server-rotate-keys'
-        default: false
+        default: true
         type: boolean
 permissions:
   contents: read
@@ -80,18 +80,23 @@ jobs:
           mkdir -p scripts/certs-keys
           python -m pip install --quiet httpx==0.28.1 pyparsing==3.2.3
       - name: Run the conformance tests
+        id: run
         env:
           CONFORMANCE_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}
           CONFORMANCE_SERVER: ${{ format('{0}/', vars.CONFORMANCE_SUITE_URL || 'https://www.certification.openid.net') }}
           CONFORMANCE_SERVER_MTLS: ${{ format('{0}/', vars.CONFORMANCE_SUITE_URL || 'https://www.certification.openid.net') }}
           # Keep going past a few broken modules, so one run shows every result.
           CONFORMANCE_MAX_CONSECUTIVE_FAILURES: '10'
+        # The runner fails the run for oidcc-server-rotate-keys, which only passes after the
+        # key rotation in the next step, and for the skips of modules a provider does not
+        # support. Its exit code goes to the next step, which decides whether the run passed.
         run: |
-          set -o pipefail
           mapfile -t args < .deploy/conformance/args.txt
           cd "$RUNNER_TEMP/suite/scripts"
+          set +e
           python run-test-plan.py --verbose "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/run.log"
-      - name: Show why modules failed and rerun the key rotation test
+          echo "exit=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+      - name: Rerun the key rotation test and decide whether the run passed
         if: always() && hashFiles('.deploy/conformance/args.txt') != ''
         env:
           CONFORMANCE_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}
@@ -101,10 +106,14 @@ jobs:
           OP_STATE_KEY: ${{ secrets.OP_STATE_KEY }}
           CONFORMANCE_SUITE_URL: ${{ vars.CONFORMANCE_SUITE_URL }}
           ROTATE_KEYS: ${{ inputs.rotate_keys }}
+          RUNNER_EXIT: ${{ steps.run.outputs.exit }}
         run: |
-          [ -f "$RUNNER_TEMP/run.log" ] || exit 0
-          flags=()
-          if [ "$ROTATE_KEYS" = true ]; then flags+=(--rotate-keys); fi
+          if [ ! -f "$RUNNER_TEMP/run.log" ] || [ -z "$RUNNER_EXIT" ]; then
+            echo 'The conformance runner did not run'
+            exit 1
+          fi
+          flags=(--runner-exit "$RUNNER_EXIT")
+          if [ "$ROTATE_KEYS" != false ]; then flags+=(--rotate-keys); fi
           PYTHONPATH="$RUNNER_TEMP/suite/scripts" python scripts/conformance-followup.py --log "$RUNNER_TEMP/run.log" "${flags[@]}"
       - name: Remove the prepared configs
         if: always()

@@ -22,7 +22,7 @@ import { ROOT_DIR } from './lib/wrangler.js';
 
 type Command = (string | number)[];
 interface BrowserTask { task: string; match: string; optional?: boolean; commands?: Command[] }
-interface BrowserEntry { match: string; tasks: BrowserTask[] }
+interface BrowserEntry { match: string; 'match-limit'?: number; tasks: BrowserTask[] }
 interface IndexEntry { name: string; variant: Record<string, string>; runner: string; file: string }
 
 const USER = 'test-user';
@@ -107,6 +107,17 @@ export function overridesFor(issuer: string, password: string, logout: boolean):
       }],
     };
   }
+  // The first visit to a PAR request_uri must stop at the login page; the second logs in (FAPI 2.0 Security Profile §5.3.2.2 Note 3).
+  const withLoginScreenshot = overrides['oidcc-prompt-login'].browser[0];
+  overrides['fapi2-security-profile-final-par-ensure-reused-request-uri-prior-to-auth-completion-succeeds'] = {
+    browser: [
+      {
+        match: issuer + '/authorize*', 'match-limit': 1,
+        tasks: [{ task: 'Stop at the login page', match: issuer + '/login*', commands: [['wait', 'xpath', '//*', 10, 'Login']] }],
+      },
+      withLoginScreenshot,
+    ],
+  };
   if (logout) {
     // Without a redirect, the OP asks before logging out and then shows that the user is logged out (RP-Initiated Logout 1.0 §3, §4).
     const loggedOut: BrowserEntry = {

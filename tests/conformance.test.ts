@@ -33,3 +33,12 @@ test('modules that end on a provider page take a screenshot of it', () => {
   assert.deepEqual(logout.tasks.map(task => task.task), ['Confirm logout', 'Expect the logged out page']);
   assert.equal(overridesFor(issuer, 'x', false)['oidcc-rp-initiated-logout-no-params'], undefined);
 });
+
+test('the reused PAR request_uri module stops at the login page on its first visit', () => {
+  const issuer = 'https://op.example.org';
+  const [first, second] = overridesFor(issuer, 'secret-password', false)[
+    'fapi2-security-profile-final-par-ensure-reused-request-uri-prior-to-auth-completion-succeeds'].browser;
+  assert.equal(first['match-limit'], 1);
+  assert.ok(!JSON.stringify(first).includes('secret-password'));
+  assert.ok(JSON.stringify(second).includes('secret-password'));
+});

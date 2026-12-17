@@ -1,0 +1,35 @@
+name: Screenshots for review
+# Downloads the screenshots of the modules a conformance run left for review
+# (result REVIEW), with what each module asks to be shown, as an artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Run id of the OIDF conformance tests workflow'
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Read the runner log of the conformance run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" --jq '.jobs[0].id')
+          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" > run.log
+      - name: Download the screenshots
+        env:
+          CONFORMANCE_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}
+          CONFORMANCE_SERVER: ${{ format('{0}/', vars.CONFORMANCE_SUITE_URL || 'https://www.certification.openid.net') }}
+        run: python3 scripts/review-screenshots.py run.log screenshots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: review-screenshots
+          path: screenshots

@@ -1,6 +1,9 @@
 name: Screenshots for review
 # Downloads the screenshots of the modules a conformance run left for review
 # (result REVIEW), with what each module asks to be shown, as an artifact.
+# The suite's scripted browser stores page sources, not images; every captured
+# page is also rendered in Chromium, and with upload_images the pictures are
+# uploaded to their modules (scripts/upload-review-images.py).
 on:
   workflow_dispatch:
     inputs:
@@ -8,6 +11,11 @@ on:
         description: 'Run id of the OIDF conformance tests workflow'
         required: true
         type: string
+      upload_images:
+        description: 'Render each captured page in Chromium and upload the image to its module on the suite'
+        required: false
+        default: false
+        type: boolean
 permissions:
   contents: read
   actions: read
@@ -29,6 +37,23 @@ jobs:
           CONFORMANCE_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}
           CONFORMANCE_SERVER: ${{ format('{0}/', vars.CONFORMANCE_SUITE_URL || 'https://www.certification.openid.net') }}
         run: python3 scripts/review-screenshots.py run.log screenshots
+      - name: Install Chromium for rendering the captured pages
+        run: |
+          python3 -m pip install --quiet playwright==1.65.3
+          python3 -m playwright install --with-deps chromium
+      - name: Render the captured pages${{ inputs.upload_images && ' and upload them' || '' }}
+        env:
+          CONFORMANCE_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}
+          CONFORMANCE_SERVER: ${{ format('{0}/', vars.CONFORMANCE_SUITE_URL || 'https://www.certification.openid.net') }}
+          UPLOAD: ${{ inputs.upload_images }}
+        run: python3 scripts/upload-review-images.py screenshots $([ "$UPLOAD" = true ] || echo --dry-run)
+      - name: Print one rendered image of each kind of module
+        run: |
+          python3 - <<'PY'
+          import base64, json
+          for name, file in json.load(open('screenshots/samples.json')).items():
+              print('SAMPLE', name, base64.b64encode(open('screenshots/' + file, 'rb').read()).decode())
+          PY
       - uses: actions/upload-artifact@v4
         with:
           name: review-screenshots

@@ -9,8 +9,10 @@ conformance.py, which must be on PYTHONPATH):
     has it (the module always fails in the unattended run, because nothing
     rotates the key while it waits): it creates each module, waits until all of them have read the OP's
     current JWKS, rotates the Dynamic OP's signing key once with
-    `pnpm run deploy --rotate-oidc-key`, then starts them. The suite compares the
-    JWKS before and after the rotation (OIDC Core 1.0 §10.1.1).
+    `pnpm run deploy --rotate-oidc-key`, waits ROTATION_SETTLE_SECONDS (60) for
+    the new key to reach every Cloudflare location, then starts them. The suite
+    compares the JWKS before and after the rotation (OIDC Core 1.0 §10.1.1). The
+    modules that still failed get one more try with one more rotation.
 
   * with --runner-exit, decides whether the whole run passed: it passes when
     the runner passed, or when the runner ran every plan to its summary and the
@@ -99,34 +101,59 @@ async def print_failures(conformance, log, per_name=2):
         print('::endgroup::')
 
 
-async def rotate_keys(conformance, plans, root):
+# A Worker deploy reaches Cloudflare's locations one after another, and the
+# suite reads the JWKS from a location other than the one the deploy checks,
+# so the modules start only after this many seconds.
+SETTLE_SECONDS = int(os.environ.get('ROTATION_SETTLE_SECONDS', '60'))
+ATTEMPTS = 2
+
+
+async def rotate_once(conformance, targets, root):
+    """Create the module in each (plan, variant), rotate the key once, run them; return the targets that failed."""
     modules = []
-    for plan_id in plans:
-        response = await conformance.httpclient.get(conformance.api_url_base + 'api/plan/' + plan_id)
-        response.raise_for_status()
-        for module in response.json().get('modules', []):
-            if module.get('testModule') == ROTATE:
-                created = await conformance.create_test_from_plan_with_variant(plan_id, ROTATE, module.get('variant'))
-                modules.append((plan_id, created['id']))
-                print('{}: created {} {}'.format(plan_id, ROTATE, created['id']))
-    if not modules:
-        print('No plan has ' + ROTATE)
-        return True
-    for _, module_id in modules:
+    for plan_id, variant in targets:
+        created = await conformance.create_test_from_plan_with_variant(plan_id, ROTATE, variant)
+        modules.append((plan_id, variant, created['id']))
+        print('{}: created {} {}'.format(plan_id, ROTATE, created['id']))
+    for _, _, module_id in modules:
         await conformance.wait_for_state(module_id, ['CONFIGURED'])
     print('Rotating the Dynamic OP signing key')
     subprocess.run(['pnpm', 'run', 'deploy', '--rotate-oidc-key'], cwd=root, check=True)
-    passed = True
-    for plan_id, module_id in modules:
+    print('Waiting {} s for the new key to reach every Cloudflare location'.format(SETTLE_SECONDS))
+    await asyncio.sleep(SETTLE_SECONDS)
+    failed = []
+    for plan_id, variant, module_id in modules:
         await conformance.start_test(module_id)
         await conformance.wait_for_state(module_id, ['FINISHED'])
         info = await conformance.get_module_info(module_id)
         result = info.get('result')
         print('{}: {} {} {}'.format(plan_id, ROTATE, module_id, result))
         if result not in ('PASSED', 'WARNING'):
-            passed = False
+            failed.append((plan_id, variant))
             summarize(await conformance.get_test_log(module_id))
-    return passed
+    return failed
+
+
+async def rotate_keys(conformance, plans, root):
+    targets = []
+    for plan_id in plans:
+        response = await conformance.httpclient.get(conformance.api_url_base + 'api/plan/' + plan_id)
+        response.raise_for_status()
+        for module in response.json().get('modules', []):
+            if module.get('testModule') == ROTATE:
+                targets.append((plan_id, module.get('variant')))
+    if not targets:
+        print('No plan has ' + ROTATE)
+        return True
+    for attempt in range(1, ATTEMPTS + 1):
+        targets = await rotate_once(conformance, targets, root)
+        if not targets:
+            return True
+        if attempt < ATTEMPTS:
+            # A module that still read the old JWKS after the wait is run again
+            # with one more rotation, so one slow location does not fail the run.
+            print('{} of the modules failed; rotating once more for them'.format(len(targets)))
+    return False
 
 
 async def main():

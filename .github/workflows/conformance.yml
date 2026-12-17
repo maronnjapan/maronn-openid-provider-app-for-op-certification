@@ -1,0 +1,89 @@
+name: OIDF conformance tests
+# Runs the official conformance suite runner against the deployed providers.
+# Nothing is typed by hand: the plan configs, client secrets and test-user
+# password come from the encrypted deployment state (pnpm run plans), and the
+# suite's own browser logs in, approves consent and confirms logout.
+on:
+  workflow_dispatch:
+    inputs:
+      profiles:
+        description: 'Providers to test, comma separated (oidc, logout, sp, jar, jarm, both)'
+        default: 'oidc,logout'
+        type: string
+      plans:
+        description: "Plan ids to run, comma separated globs (e.g. 'config,basic,dynamic-*'). '*' runs all."
+        default: '*'
+        type: string
+permissions:
+  contents: read
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    concurrency:
+      group: conformance
+      cancel-in-progress: false
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      CF_SEND_TELEMETRY: 'false'
+      # Official runner scripts, same commit as docs/conformance.md.
+      RUNNER_COMMIT: 2757ef4742a67b8458e0742adda70242fd57fb6d
+    steps:
+      - name: Check the required secrets
+        env:
+          CONFORMANCE_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          missing=0
+          if [ -z "$CONFORMANCE_TOKEN" ]; then
+            echo "::error::CONFORMANCE_TOKEN is unset. Create an API token on the suite's Tokens page and add it as a repository secret."
+            missing=1
+          fi
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN is unset. It is needed to read the deployed plan configs."
+            missing=1
+          fi
+          exit "$missing"
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24.22.0'
+      - run: npm install -g pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Read the plan configs and secrets of the deployed providers
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ZONE: ${{ vars.CLOUDFLARE_ZONE }}
+          OP_STATE_KEY: ${{ secrets.OP_STATE_KEY }}
+          CONFORMANCE_SUITE_URL: ${{ vars.CONFORMANCE_SUITE_URL }}
+        run: pnpm run plans
+      - name: Add browser automation to the selected plans
+        env:
+          PROFILES: ${{ inputs.profiles }}
+          PLANS: ${{ inputs.plans }}
+        run: pnpm run conformance:prepare --profiles "$PROFILES" --plans "$PLANS"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Fetch the official runner
+        run: |
+          git clone --quiet --filter=blob:none --no-checkout https://gitlab.com/openid/conformance-suite.git "$RUNNER_TEMP/suite"
+          cd "$RUNNER_TEMP/suite"
+          git sparse-checkout set --no-cone /scripts/
+          git checkout --quiet "$RUNNER_COMMIT"
+          mkdir -p scripts/certs-keys
+          python -m pip install --quiet httpx==0.28.1 pyparsing==3.2.3
+      - name: Run the conformance tests
+        env:
+          CONFORMANCE_TOKEN: ${{ secrets.CONFORMANCE_TOKEN }}
+          CONFORMANCE_SERVER: ${{ format('{0}/', vars.CONFORMANCE_SUITE_URL || 'https://www.certification.openid.net') }}
+          CONFORMANCE_SERVER_MTLS: ${{ format('{0}/', vars.CONFORMANCE_SUITE_URL || 'https://www.certification.openid.net') }}
+        run: |
+          mapfile -t args < .deploy/conformance/args.txt
+          cd "$RUNNER_TEMP/suite/scripts"
+          python run-test-plan.py --verbose "${args[@]}"
+      - name: Remove the prepared configs
+        if: always()
+        run: rm -rf .deploy

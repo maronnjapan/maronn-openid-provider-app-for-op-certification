@@ -32,3 +32,14 @@
 ## デプロイ先での実行
 
 [README](../README.md) の手順でデプロイし、`.deploy/plans/<worker>/index.json` で対象のプランと variant を選ぶ。`file` が示す JSON を同じプランで読み込む。公式 runner を利用する場合、`runner` の文字列と設定ファイルのパスが引数に対応する。ブラウザ操作や画像提出が求められたら、スイートの表示に従って操作する。ローカルのエクスポート ZIP には認証情報が入り得るため、公開リポジトリに追加しない。
+
+### GitHub Actions で自動実行する
+
+[conformance.yml](../.github/workflows/conformance.yml) を **Actions → OIDF conformance tests → Run workflow** から実行すると、手入力なしで公式 runner を動かせる。
+
+- `pnpm run plans` で、暗号化されたデプロイ状態からプラン設定・クライアントシークレット・test-user のパスワードを読み出す。
+- [conformance.ts](../scripts/conformance.ts) が各設定にスイートのブラウザ操作（`/login` で test-user としてログイン、`/consent` で承認、`/logout` で確認）を追加する。
+- `profiles`（例: `oidc,logout`）と `plans`（プラン ID の glob。例: `config,basic,dynamic-*`）で対象を絞れる。
+- 事前に、スイートの **Tokens** 画面で API トークンを発行し、リポジトリの Secret `CONFORMANCE_TOKEN` に登録する。`CLOUDFLARE_API_TOKEN` と `OP_STATE_KEY` はデプロイと同じものを使う。
+- シークレットの値は Actions のログでマスクし、設定ファイルはジョブの終わりに削除する。成果物としてはアップロードしない。
+- 画像の提出が必要なモジュールは REVIEW のまま残る。認定の申請前にスイートの画面で証跡を追加する。

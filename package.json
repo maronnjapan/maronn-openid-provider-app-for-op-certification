@@ -12,7 +12,8 @@
     "generate:check": "tsx scripts/generate.ts --check",
     "deploy:basic": "tsx scripts/deploy.ts",
     "plans": "tsx scripts/cloudflare.ts --plans",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "conformance:prepare": "tsx scripts/conformance.ts"
   },
   "dependencies": {
     "@maronn-openid-connect/core": "0.14.0",
